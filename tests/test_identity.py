@@ -59,15 +59,87 @@ def test_a_device_of_the_own_tailnet_is_accepted_at_first_contact(net, make_mach
         "  tablet-box  NOT CONNECTED (agent off; messages wait until it connects)",
         "sent from tablet-box:",
         "  (none)"]
-    assert msg_id(net.laptop.ok("send", "tablet-box/x", "--from", "client", input="hi\n"))
 
 
-def test_a_machine_that_never_contacted_the_hub_cannot_be_addressed(net):
+def inbox(url: str) -> list:
+    status, got = over_http(url + "/v1/inbox")
+    assert status == 200, got
+    return [(m["id"], m["from_machine"], m["to_machine"], m["to_lane"], m["state"])
+            for m in got["messages"]]
+
+
+def test_a_tailnet_device_gets_messages_sent_before_its_first_contact(net):
     net.start_hub()
-    r = net.laptop.run("send", "tablet-box/x", "--from", "client", input="hi\n")
+    mid = msg_id(net.laptop.ok("send", "tablet-box/x", "--from", "client", input="hi\n"))
+    port = free_port()
+    net.serve_as("100.64.0.3", port)
+    assert inbox(f"http://127.0.0.1:{port}") == [(mid, "laptop-box", "tablet-box", "x", "queued")]
+
+
+def test_a_name_not_in_the_tailnet_is_refused(net):
+    net.start_hub()
+    r = net.laptop.run("send", "phone/x", "--from", "client", input="hi\n")
     assert r.returncode == 1
-    assert r.stderr == ("cclane-multiconnect: no machine named tablet-box (it has not contacted "
-                        "the hub yet)\n")
+    assert r.stderr == "cclane-multiconnect: no machine named phone in this tailnet\n"
+
+
+def test_a_renamed_name_reaches_the_device_that_holds_it_now(net, tailnet):
+    net.start_hub()  # laptop-box (nLaptop2) has made contact
+    data = json.loads(tailnet.read_text())
+    data["nodes"]["100.64.0.2"]["name"] = "old-laptop"
+    data["nodes"]["100.64.0.6"] = {"id": "nNewLap6CNTRL", "name": "laptop-box"}
+    tailnet.write_text(json.dumps(data))
+    mid = msg_id(net.office.ok("send", "laptop-box/client", "--from", "api", input="hi\n"))
+    assert inbox(net.url) == []  # the old laptop gets nothing
+    port = free_port()
+    net.serve_as("100.64.0.6", port)
+    assert inbox(f"http://127.0.0.1:{port}") == [
+        (mid, "office-box", "laptop-box", "client", "queued")]
+
+
+def test_a_shared_in_device_cannot_be_addressed(net, tailnet):
+    data = json.loads(tailnet.read_text())
+    data["nodes"]["100.64.0.7"] = {"id": "nShare7CNTRL", "name": "guest-box", "sharee": True}
+    tailnet.write_text(json.dumps(data))
+    net.start_hub()
+    r = net.laptop.run("send", "guest-box/x", "--from", "client", input="hi\n")
+    assert r.stderr == "cclane-multiconnect: no machine named guest-box in this tailnet\n"
+
+
+def test_a_device_without_a_tailnet_domain_is_refused(net, tailnet):
+    data = json.loads(tailnet.read_text())
+    data["nodes"]["100.64.0.8"] = {"id": "nBare8CNTRL", "name": "bare-box", "domain": ""}
+    tailnet.write_text(json.dumps(data))
+    net.start_hub()
+    port = free_port()
+    net.serve_as("100.64.0.8", port)
+    assert over_http(f"http://127.0.0.1:{port}/v1/me") == (
+        403, {"error": "caller is not a device of this tailnet"})
+
+
+def test_a_hub_without_magicdns_refuses_to_set_up(make_machine, tailnet):
+    data = json.loads(tailnet.read_text())
+    data["magicdns"] = ""
+    tailnet.write_text(json.dumps(data))
+    office = make_machine("office")
+    r = office.run("setup-hub", "--url", "https://office-box.example.ts.net:8445")
+    assert r.returncode == 1
+    assert r.stderr == ("cclane-multiconnect: this tailnet has no MagicDNS names; turn on "
+                        "MagicDNS in the Tailscale admin console\n")
+
+
+def test_a_device_taking_the_hub_name_after_a_hub_rename(net, tailnet):
+    net.start_hub()
+    data = json.loads(tailnet.read_text())
+    data["nodes"]["100.64.0.1"]["name"] = "office-new"
+    data["nodes"]["100.64.0.9"] = {"id": "nTaker9CNTRL", "name": "office-box"}
+    tailnet.write_text(json.dumps(data))
+    port = free_port()
+    net.serve_as("100.64.0.9", port)
+    assert over_http(f"http://127.0.0.1:{port}/v1/me") == (
+        200, {"name": "office-box", "via": "tailscale"})
+    assert over_socket(net.office.data / "hub.sock", "GET", "/v1/me") == (
+        200, {"name": "office-new", "via": "local"})
 
 
 def test_a_device_not_in_the_tailnet_is_refused(net):
@@ -133,8 +205,11 @@ def test_the_device_tailscale_names_now_gets_the_name(net, tailnet):
     net.serve_as("100.64.0.5", port)
     assert over_http(f"http://127.0.0.1:{port}/v1/me") == (
         200, {"name": "laptop-box", "via": "tailscale"})
-    names = [line.split()[0] for line in net.office.ok("status").splitlines()[1:4]]
-    assert names == ["laptop-box", "laptop-box~nLaptop2", "office-box"]
+    assert net.office.ok("status").splitlines()[:4] == [
+        "machines:",
+        "  laptop-box  NOT CONNECTED (agent off; messages wait until it connects)",
+        "  laptop-box~nLaptop2CNTRL  NOT CONNECTED (agent off; messages wait until it connects)",
+        "  office-box  connected (hub)"]
 
 
 def test_local_process_cannot_pose_as_another_device_on_the_local_socket(net, lanes):
@@ -193,7 +268,10 @@ def test_admin_commands_refuse_what_they_cannot_do(net, make_machine):
         f"cclane-multiconnect: this machine is already set up to use the hub at {net.url}; "
         f"remove {net.laptop.conf / 'config.json'} to start over\n")
     assert net.laptop.run("forget", "x").stderr == "cclane-multiconnect: run this on the hub machine\n"
-    assert net.office.run("allow", "laptop-box").returncode == 2  # no such command any more
+    r = net.office.run("allow", "laptop-box")  # no such command any more
+    # the list after "(choose from" is quoted differently across Python versions
+    assert (r.returncode, r.stderr.splitlines()[-1].partition(" (choose from")[0]) == (
+        2, "cclane-multiconnect: error: argument cmd: invalid choice: 'allow'")
 
 
 def test_a_hub_url_off_the_tailnet_is_refused(make_machine):

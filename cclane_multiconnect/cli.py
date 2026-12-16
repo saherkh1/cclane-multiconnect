@@ -148,18 +148,17 @@ def _when(ts) -> str:
 
 
 def machine_states(info: dict) -> list[tuple[str, str, bool]]:
-    """(name, state, ok) for every device the hub knows; state is the text status shows."""
+    """(name, state, connected) for every device the hub knows; state is the text status shows."""
     now, limit = time.time(), info["connected_seconds"]
     out = []
     for m in info["machines"]:
         connected = m["last_seen"] is not None and now - m["last_seen"] <= limit
         if m["is_hub"]:
-            state, ok = ("connected (hub)" if connected
-                         else "NOT CONNECTED (hub delivery loop is down)"), connected
+            state = "connected (hub)" if connected else "NOT CONNECTED (hub delivery loop is down)"
         else:
-            state, ok = ("connected" if connected
-                         else "NOT CONNECTED (agent off; messages wait until it connects)"), connected
-        out.append((m["name"], state, ok))
+            state = ("connected" if connected
+                     else "NOT CONNECTED (agent off; messages wait until it connects)")
+        out.append((m["name"], state, connected))
     return out
 
 
@@ -237,7 +236,6 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", help="use the hub from this machine")
     s.add_argument("--hub", required=True, help="the hub's tailnet URL")
     s.set_defaults(fn=cmd_setup)
-
 
     s = sub.add_parser("forget", help="hub: remove a device and cancel its pending messages")
     s.add_argument("device")

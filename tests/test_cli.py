@@ -89,7 +89,7 @@ def test_send_to_an_unknown_machine_is_refused(net):
     net.start_hub()
     r = net.laptop.run("send", "phone/x", "--from", "client", input="x\n")
     assert r.returncode == 1
-    assert r.stderr == "cclane-multiconnect: no machine named phone (it has not contacted the hub yet)\n"
+    assert r.stderr == "cclane-multiconnect: no machine named phone in this tailnet\n"
 
 
 def test_hub_down_is_said_plainly(net):

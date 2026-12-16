@@ -3,8 +3,8 @@
 A device is its Tailscale StableID (it never changes) and its registered device name (the first
 label of its MagicDNS name, as the owner named it; it can change, so it is refreshed on every
 contact). Tagged devices carry no user login, so the device itself is the identity. Only devices
-of the hub's own tailnet (same MagicDNS domain) count; devices shared in from another tailnet do
-not. A subnet router's LAN clients arrive as the router device itself.
+of the hub's own tailnet (its MagicDNS domain) count; devices shared in from another tailnet, and
+devices with no MagicDNS name, do not. A subnet router's LAN clients arrive as the router device.
 """
 from __future__ import annotations
 
@@ -33,12 +33,16 @@ def _tailscale(*args: str) -> subprocess.CompletedProcess:
         raise Fail(f"cannot run tailscale: {e}") from None
 
 
-def _device(node: dict) -> Device | None:
-    if not isinstance(node, dict) or not node.get("StableID"):
+def _named(device_id, dns_name) -> Device | None:
+    """A device from its StableID and MagicDNS name; None without both (no name, no identity)."""
+    label, _, domain = str(dns_name or "").rstrip(".").partition(".")
+    if not device_id or not label or not domain:
         return None
-    label, _, domain = (node.get("Name") or "").rstrip(".").partition(".")
-    name = (label or node.get("ComputedName") or "").lower()
-    return Device(str(node["StableID"]), name, domain.lower())
+    return Device(str(device_id), label.lower(), domain.lower())
+
+
+def _device(node) -> Device | None:
+    return _named(node.get("StableID"), node.get("Name")) if isinstance(node, dict) else None
 
 
 def _whois(ip: str) -> Device | None:
@@ -72,20 +76,51 @@ def whois(ip: str, cache_seconds: float = 0) -> Device | None:
     return found
 
 
-def this_device() -> Device:
-    """This machine's own device."""
+def _status() -> dict:
     r = _tailscale("status", "--json")
     if r.returncode != 0:
         raise Fail("tailscale is not running here (tailscale status failed)")
     try:
-        me = json.loads(r.stdout).get("Self") or {}
-    except (ValueError, AttributeError):
-        raise Fail("tailscale status gave no answer it understands") from None
-    ips = me.get("TailscaleIPs") or []
-    found = _whois(ips[0]) if ips else None
-    if not found:
+        answer = json.loads(r.stdout)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise Fail("tailscale status gave no answer it understands")
+    return answer
+
+
+def _domain(status: dict) -> str:
+    domain = str(status.get("MagicDNSSuffix") or "").strip(".").lower()
+    if not domain:
+        raise Fail("this tailnet has no MagicDNS names; turn on MagicDNS in the Tailscale admin "
+                   "console")
+    return domain
+
+
+def this_device() -> Device:
+    """This machine's own device; its domain is the tailnet's MagicDNS domain."""
+    status = _status()
+    domain = _domain(status)
+    me = status.get("Self") or {}
+    found = _named(me.get("ID"), me.get("DNSName"))
+    if not found or found.domain != domain:
         raise Fail("tailscale does not report this device")
     return found
+
+
+def device_named(name: str) -> Device | None:
+    """The device of this tailnet that holds this name right now (asked of tailscaled at once,
+    so a rename never sends a message to the device that used to have the name)."""
+    status = _status()
+    domain = _domain(status)
+    nodes = [status.get("Self") or {}] + list((status.get("Peer") or {}).values())
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("ShareeNode"):
+            continue
+        found = _named(node.get("ID"), node.get("DNSName"))
+        if found and found.domain == domain and found.name == name:
+            return found
+    return None
 
 
 def caller_ip(forwarded_for: list[str]) -> str | None:

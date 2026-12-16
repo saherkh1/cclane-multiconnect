@@ -155,10 +155,13 @@ Check any machine with `cclane-multiconnect doctor`.
   socket. There the caller is always the hub's own device, and forwarding headers are ignored.
 - **Your tailnet's devices, no others.** Every device of the hub's own tailnet may use the hub
   from its first contact, under its Tailscale name. A device shared in from another tailnet is
-  refused, and so is an address tailscaled cannot name. When Tailscale gives a name to another
-  device (a rename or a replaced machine), the device that held it is set aside, so a name always
-  means the device Tailscale names now. Machines on a LAN behind a Tailscale subnet router arrive
-  as that router's device.
+  refused, and so is an address tailscaled cannot name or a device with no MagicDNS name (the
+  hub needs MagicDNS turned on). A message is addressed by asking tailscaled, when it is sent,
+  which device holds that name now, so after a rename it never goes to the device that used to
+  have the name. A device that has not contacted the hub yet gets its messages at its first
+  contact. A device that lost its name to another one is listed as `<name>~<id>`; `forget` it
+  to drop it and cancel what still waits for it. Machines on a LAN behind a Tailscale subnet
+  router arrive as that router's device.
 - **Never off the tailnet.** Other machines accept only a hub URL on the tailnet
   (`https://<device>.<tailnet>.ts.net` or a tailnet address).
 - **No secrets.** There are no keys or passwords. Messages are plain notes between your own lanes.

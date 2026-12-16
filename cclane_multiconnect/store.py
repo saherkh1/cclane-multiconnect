@@ -1,9 +1,9 @@
 """The hub's state: the tailnet devices that contacted it, and messages, plus an append-only log.
 
-Every device of the hub's own tailnet may use the hub from its first contact (the owner's rule).
-Devices are keyed by their Tailscale StableID; a device name is unique at any moment, as in
-Tailscale, so the device tailscaled names now holds the name. Messages refer to devices by id (`from_device`, `to_device`), so a renamed device keeps
-its messages; callers see names.
+Every device of the hub's own tailnet is accepted at its first contact. Devices are keyed by their
+Tailscale StableID. A device name is unique at any moment, as in Tailscale, so the device
+tailscaled names now holds the name. Messages refer to devices by id (`from_device`,
+`to_device`), so a renamed device keeps its messages; callers see names.
 
 A message moves queued -> typing -> delivered | unconfirmed -> read, or to cancelled.
   typing       the receiving device claimed it with a claim token and is typing the line; only
@@ -28,6 +28,7 @@ from .errors import Conflict, NotFound
 from .tailnet import Device
 
 SCHEMA = """
+-- hubs made before 0.1.0 shipped may still carry an unused `approved` column: harmless
 create table if not exists devices (
   id text primary key,
   name text not null unique,
@@ -115,9 +116,14 @@ class Store:
 
     def _take_name(self, device: Device) -> None:
         """Tailscale gives a name to one device at a time: a device that held this name before
-        (it was renamed or replaced) is set aside under a name no one can address."""
-        self.db.execute("update devices set name=? || '~' || substr(id, 1, 8) where name=? and id<>?",
-                        (device.name, device.name, device.id))
+        (it was renamed or replaced) is set aside as `<name>~<its id>`, which no one can
+        address. The hub's own row is never set aside: the hub refreshes its name first."""
+        holder = self.db.execute("select is_hub from devices where name=? and id<>?",
+                                 (device.name, device.id)).fetchone()
+        if holder and holder["is_hub"]:
+            raise Conflict(f"the name {device.name} belongs to the hub")
+        self.db.execute("update devices set name=name || '~' || id where name=? and id<>?",
+                        (device.name, device.id))
 
     def forget(self, name: str) -> int:
         """Remove a device and cancel the messages it sent or should receive. A device still in
@@ -137,14 +143,6 @@ class Store:
             self.counter += 1
             self.changed.notify_all()
             return len(pending)
-
-    def device_id(self, name: str) -> str:
-        """The device with this name."""
-        with self.lock:
-            row = self.db.execute("select id from devices where name=?", (name,)).fetchone()
-        if not row:
-            raise NotFound(f"no machine named {name} (it has not contacted the hub yet)")
-        return row["id"]
 
     def devices(self) -> list[dict]:
         with self.lock:

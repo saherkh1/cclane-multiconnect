@@ -9,9 +9,8 @@
               another device.
 Also refused on serve.sock: the hub's own device (a local process that went out to the tailnet
 URL; local callers use hub.sock), devices of another tailnet (shared in), and addresses tailscaled
-cannot name. Every device of the hub's own tailnet is let in at its first contact (the owner's
-rule). Both sockets are mode 600 in a 700 folder. Linux
-only (SO_PEERCRED).
+cannot name. Every device of the hub's own tailnet is accepted at its first contact. Both sockets
+are mode 600 in a 700 folder. Linux only (SO_PEERCRED).
 """
 from __future__ import annotations
 
@@ -90,14 +89,16 @@ class Handler(BaseHTTPRequestHandler):
         if not ip:
             raise Forbidden("no caller address from tailscale serve")
         device = tailnet.whois(ip, float(self.cfg["whois_cache_seconds"]))
-        if not device or device.domain != self.cfg["tailnet_domain"]:
+        if not device or not device.domain or device.domain != self.cfg["tailnet_domain"]:
             raise Forbidden("caller is not a device of this tailnet")
         if device.id == hub.id:
             raise Forbidden("the hub's own device must use the local socket, not tailscale serve")
         if not message.valid_machine(device.name):
             raise Forbidden(f"device name {device.name!r} cannot be used as a machine name")
+        if device.name == hub.name:  # the hub was renamed and another device has its old name
+            self.store.set_hub(tailnet.this_device())
         self.store.seen(device)
-        return Device(device.id, device.name), "tailscale"
+        return device, "tailscale"
 
     def _input(self) -> dict:
         raw_length = self.headers.get("Content-Length", "0")
@@ -174,11 +175,23 @@ class Handler(BaseHTTPRequestHandler):
                 or not message.valid_lane(fields["to_lane"]):
             raise BadRequest("bad id, lane or machine name")
         body = message.check_body(fields["body"].encode("utf-8"))
-        to = self.store.device_id(to_name) if to_name else caller_id
+        to = self._recipient(to_name) if to_name else caller_id
         row, created = self.store.add(fields["id"], caller_id, fields["from_lane"], to,
                                       fields["to_lane"],
                                       message.clean(fields["subject"]) or "(no subject)", body)
         return (201 if created else 200), self.store.public(row)
+
+    def _recipient(self, name: str) -> str:
+        """The id of the device of this tailnet that holds the name now. A device that never
+        contacted the hub is recorded, and its messages wait for its first contact."""
+        device = tailnet.device_named(name)
+        if not device:
+            raise NotFound(f"no machine named {name} in this tailnet")
+        hub = self.store.hub()
+        if device.id != hub.id and device.name == hub.name:
+            self.store.set_hub(tailnet.this_device())
+        self.store.seen(device)
+        return device.id
 
     def _json(self, status: int, body) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")

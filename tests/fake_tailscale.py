@@ -3,7 +3,9 @@
 JSON file named by FAKE_TAILSCALE_NODES:
   {"self_ip": "100.64.0.1",
    "nodes": {"100.64.0.1": {"id": "nOffice1", "name": "office-box", "tags": ["tag:server"]}}}
-A node may set "domain" to sit in another tailnet (default example.ts.net).
+A node may set "domain" to sit in another tailnet (default example.ts.net; "" for none) and
+"sharee": true to be shared in. "magicdns" sets this tailnet's MagicDNS suffix (default
+example.ts.net; "" for none).
 Device names are made up; the real tailnet is never asked."""
 import json
 import os
@@ -21,14 +23,26 @@ def node(ip):
     return n
 
 
+def dns_name(n):
+    domain = n.get("domain", "example.ts.net")
+    return f"{n['name']}.{domain}." if domain else f"{n['name']}."
+
+
+def status_entry(ip, n):
+    return {"ID": n["id"], "TailscaleIPs": [ip], "DNSName": dns_name(n), "HostName": n["name"],
+            "ShareeNode": bool(n.get("sharee"))}
+
+
 if args[:2] == ["status", "--json"]:
-    me = node(data["self_ip"])
-    print(json.dumps({"Self": {"ID": me["id"], "TailscaleIPs": [data["self_ip"]],
-                               "DNSName": f"{me['name']}.{me.get('domain', 'example.ts.net')}."}}))
+    me = data["self_ip"]
+    print(json.dumps({"MagicDNSSuffix": data.get("magicdns", "example.ts.net"),
+                      "Self": status_entry(me, node(me)),
+                      "Peer": {f"key-{ip}": status_entry(ip, n)
+                               for ip, n in data["nodes"].items() if ip != me}}))
 elif args[:2] == ["whois", "--json"] and len(args) == 3:
     n = node(args[2])
     print(json.dumps({"Node": {"StableID": n["id"],
-                               "Name": f"{n['name']}.{n.get('domain', 'example.ts.net')}.",
+                               "Name": dns_name(n),
                                "ComputedName": n["name"], "Tags": n.get("tags")},
                       "UserProfile": {"LoginName": "tagged-devices"}}))
 else:

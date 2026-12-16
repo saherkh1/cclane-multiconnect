@@ -5,7 +5,7 @@ import pytest
 
 from conftest import expected_line
 from cclane_multiconnect.agent import Agent, LocalTransport
-from cclane_multiconnect.errors import Fail
+from cclane_multiconnect.errors import Conflict, Fail
 from cclane_multiconnect.lane import NotSafe
 from cclane_multiconnect.store import Store
 from cclane_multiconnect.tailnet import Device
@@ -142,3 +142,11 @@ def test_two_loops_of_one_device_never_both_type(world, tmp_path):
     other.run_once(wait=0)
     assert typist.lines == []
     assert store.get(MID)["state"] == "typing"
+
+
+def test_no_device_can_take_the_hub_name(world):
+    store = world[0]
+    with pytest.raises(Conflict) as e:
+        store.seen(Device("nTaker9", "office-box"))
+    assert str(e.value) == "the name office-box belongs to the hub"
+    assert store.hub() == Device("nOffice", "office-box")
