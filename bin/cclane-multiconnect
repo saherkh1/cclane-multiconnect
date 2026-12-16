@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# cclane-multiconnect: messages between cclane lanes on different machines. Run as
+# `cclane multiconnect ...` (cclane plugin dispatch) or standalone as `cclane-multiconnect ...`.
+# Needs only python3 (3.9+): no packages to install.
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+exec "${CCLANE_MULTICONNECT_PYTHON:-python3}" -m cclane_multiconnect.cli "$@"
