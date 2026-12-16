@@ -1,0 +1,17 @@
+# internal lane brief: never committed
+BRIEF.md
+
+# real values (hostnames, logins, tokens) live only in local config
+config.local.json
+*.local.json
+.env
+
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+*.bak-*
+.DS_Store
