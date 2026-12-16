@@ -7,12 +7,15 @@
   hub.sock    this machine's own commands and lanes. The caller is always the hub's own device;
               headers such as X-Forwarded-For are never read here, so nothing local can pose as
               another device.
-A device that is not approved yet is refused until the owner runs `cclane-multiconnect allow`.
-Both sockets are mode 600 in a 700 folder.
+Also refused on serve.sock: the hub's own device (a local process that went out to the tailnet
+URL; local callers use hub.sock), devices of another tailnet, and devices not approved yet (until
+the owner runs `cclane-multiconnect allow`). Both sockets are mode 600 in a 700 folder. Linux
+only (SO_PEERCRED).
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 import signal
 import socket
@@ -25,7 +28,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import agent as delivery
 from . import config, message, tailnet
-from .errors import HTTP_STATUS, BadRequest, Fail, Forbidden, NotFound, TooLarge
+from .errors import (HTTP_STATUS, BadRequest, Fail, Forbidden, MethodNotAllowed, NotFound,
+                     TooLarge)
 from .logs import log
 from .store import Store, open_store
 from .tailnet import Device
@@ -33,15 +37,8 @@ from .tailnet import Device
 # A 64 KiB body of non-ASCII text can be up to six times longer once JSON-escaped.
 MAX_REQUEST = 6 * message.BODY_LIMIT + 16 * 1024
 MAX_WAIT = 30.0
+MAX_CONNECTIONS = 64  # per socket; more are closed at once
 _MSG_PATH = re.compile(r"^/v1/messages/(m-[0-9a-f]{12})(?:/(claim|release|hold|report|read))?$")
-
-
-def hub_socket() -> Path:
-    return config.data_dir() / "hub.sock"
-
-
-def serve_socket() -> Path:
-    return config.data_dir() / "serve.sock"
 
 
 def peer_uid(conn: socket.socket) -> int:
@@ -74,33 +71,40 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             status, body = self._route(method, url.path, parse_qs(url.query), caller)
             self._json(status, body)
-        except Fail as e:
-            self._json(HTTP_STATUS.get(type(e), 400), {"error": str(e)})
+        except Fail as e:  # the named kinds are the caller's fault; a plain Fail is the hub's
+            self._json(HTTP_STATUS.get(type(e), 503), {"error": str(e)})
         except Exception:  # noqa: BLE001
             self._json(500, {"error": "server error"})
             raise
 
     def _caller(self) -> tuple[Device, str]:
-        """(device, via). On hub.sock always the hub's own device; on serve.sock the whois
-        answer for the address tailscaled appended, if that device is approved."""
+        """(device, via). On hub.sock always the hub's own device; on serve.sock the approved
+        device of this tailnet that tailscaled says is behind the forwarded address."""
+        hub = self.store.hub()
         if not self.from_serve:
-            return self.store.hub(), "local"
+            return hub, "local"
         if peer_uid(self.connection) != int(self.cfg["serve_proxy_uid"]):
             raise Forbidden("this socket is only for tailscale serve")
-        ip = tailnet.caller_ip(self.headers.get("X-Forwarded-For"))
+        ip = tailnet.caller_ip(self.headers.get_all("X-Forwarded-For") or [])
         if not ip:
             raise Forbidden("no caller address from tailscale serve")
-        device = tailnet.whois(ip)
-        if not device or not message.valid_machine(device.name):
+        device = tailnet.whois(ip, float(self.cfg["whois_cache_seconds"]))
+        if not device or device.domain != self.cfg["tailnet_domain"]:
             raise Forbidden("caller is not a device of this tailnet")
-        if not self.store.seen(device):
-            raise Forbidden(f"this device ({device.name}) is waiting for approval: on the hub run "
-                            f"`cclane-multiconnect allow {device.name}`")
-        return device, "tailscale"
+        if device.id == hub.id:
+            raise Forbidden("the hub's own device must use the local socket, not tailscale serve")
+        if not message.valid_machine(device.name):
+            raise Forbidden(f"device name {device.name!r} cannot be used as a machine name")
+        known = self.store.seen(device)
+        if not known:
+            name = self.store.waiting_name(device.id)
+            raise Forbidden(f"this device ({name}) is waiting for approval: on the hub run "
+                            f"`cclane-multiconnect allow {name}`")
+        return known, "tailscale"
 
     def _input(self) -> dict:
         raw_length = self.headers.get("Content-Length", "0")
-        if not raw_length.isdigit():
+        if not (raw_length.isascii() and raw_length.isdigit()):
             raise BadRequest("bad Content-Length")
         length = int(raw_length)
         if length > MAX_REQUEST:
@@ -117,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str, path: str, query: dict, caller: tuple[Device, str]):
         s = self.store
         device, via = caller
-        me = device.id
+        caller_id = device.id
         if (method, path) == ("GET", "/v1/me"):
             return 200, {"name": device.name, "via": via}
         if (method, path) == ("GET", "/v1/machines"):
@@ -126,39 +130,43 @@ class Handler(BaseHTTPRequestHandler):
         if (method, path) == ("GET", "/v1/inbox"):
             since = query.get("since", [None])[0]
             try:
-                wait = min(max(float(query.get("wait", ["0"])[0]), 0.0), MAX_WAIT)
+                wait = float(query.get("wait", ["0"])[0])
             except ValueError:
-                raise BadRequest("wait must be a number") from None
-            version, rows = s.inbox(me, since, wait)
+                wait = float("nan")
+            if not math.isfinite(wait):
+                raise BadRequest("wait must be a number")
+            wait = min(max(wait, 0.0), MAX_WAIT)
+            version, rows = s.inbox(caller_id, since, wait)
             return 200, {"version": version, "messages": rows}
         if (method, path) == ("GET", "/v1/messages"):
-            return 200, {"messages": [s.public(r) for r in s.sent_by(me)]}
+            return 200, {"messages": [s.public(r) for r in s.sent_by(caller_id)]}
         if (method, path) == ("POST", "/v1/messages"):
-            return self._send(me, self._input())
+            return self._send(caller_id, self._input())
         m = _MSG_PATH.match(path)
         if not m:
             raise NotFound("not found")
         mid, action = m.groups()
         if method == "GET" and action is None:
-            return 200, s.public(s.visible(mid, me), with_body=True)
+            return 200, s.public(s.visible(mid, caller_id), with_body=True)
         if method != "POST" or action is None:
-            raise BadRequest("method not allowed")
+            raise MethodNotAllowed("method not allowed")
         data = self._input()
         note = message.clean(str(data.get("note", "")))
+        token = str(data.get("token", ""))
+        if action in ("claim", "release", "report") and not token:
+            raise BadRequest("a claim token is required")
         if action == "claim":
-            return 200, {"claimed": s.claim(mid, me)}
+            return 200, {"claimed": s.claim(mid, caller_id, token)}
         if action == "release":
-            return 200, {"released": s.release(mid, me, note)}
+            return 200, {"released": s.release(mid, caller_id, token, note)}
         if action == "hold":
-            s.hold(mid, me, note)
+            s.hold(mid, caller_id, note)
             return 200, {"held": True}
         if action == "report":
-            return 200, {"state": s.report(mid, me, bool(data.get("confirmed")))}
-        if action == "read":
-            return 200, {"read": s.read(mid, me)}
-        raise NotFound("not found")
+            return 200, {"state": s.report(mid, caller_id, token, bool(data.get("confirmed")))}
+        return 200, {"read": s.read(mid, caller_id)}  # action == "read"
 
-    def _send(self, me: str, data: dict):
+    def _send(self, caller_id: str, data: dict):
         fields = {k: data.get(k) for k in ("id", "from_lane", "to_machine", "to_lane", "body",
                                            "subject")}
         if not all(isinstance(v, str) for v in fields.values()):
@@ -169,8 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                 or not message.valid_lane(fields["to_lane"]):
             raise BadRequest("bad id, lane or machine name")
         body = message.check_body(fields["body"].encode("utf-8"))
-        to = self.store.device_id(to_name) if to_name else me
-        row, created = self.store.add(fields["id"], me, fields["from_lane"], to,
+        to = self.store.device_id(to_name) if to_name else caller_id
+        row, created = self.store.add(fields["id"], caller_id, fields["from_lane"], to,
                                       fields["to_lane"],
                                       message.clean(fields["subject"]) or "(no subject)", body)
         return (201 if created else 200), self.store.public(row)
@@ -188,19 +196,37 @@ class Handler(BaseHTTPRequestHandler):
 class UnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
+    def __init__(self, *args, **kw):
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kw)
+
     def server_bind(self) -> None:
         path = Path(self.server_address)
-        if path.exists():
+        if path.exists() or path.is_symlink():
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 probe.connect(str(path))
                 raise Fail(f"a hub is already running on {path}")
             except (ConnectionRefusedError, FileNotFoundError):
                 path.unlink()  # left over from a crash
+            except PermissionError:
+                raise Fail(f"{path} belongs to someone else; remove it by hand") from None
             finally:
                 probe.close()
         super().server_bind()
         path.chmod(0o600)
+
+    def process_request(self, request, client_address) -> None:
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)  # too many connections at once
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
     def server_close(self) -> None:
         super().server_close()
@@ -215,13 +241,16 @@ def _server(path: Path, store: Store, cfg: dict, from_serve: bool) -> UnixServer
 
 def serve(cfg: dict, fleet_core) -> None:
     """Run the hub and its own machine's delivery loop until SIGTERM or Ctrl-C."""
-    data = config.data_dir()
-    data.mkdir(parents=True, exist_ok=True)
-    data.chmod(0o700)
-    lock = delivery.single_loop_lock(delivery.lock_path())
+    if not hasattr(socket, "SO_PEERCRED"):
+        raise Fail("the hub runs on Linux only (it needs SO_PEERCRED); other machines run `agent`")
+    config.private_data_dir()
+    lock = delivery.single_loop_lock(config.lock_path())
     store = open_store()
-    store.set_hub(tailnet.this_device())  # its registered name may have changed
-    servers = [_server(hub_socket(), store, cfg, False), _server(serve_socket(), store, cfg, True)]
+    me = tailnet.this_device()
+    store.set_hub(me)  # its registered name may have changed
+    cfg = {**cfg, "tailnet_domain": me.domain}
+    servers = [_server(config.hub_socket(), store, cfg, False),
+               _server(config.serve_socket(), store, cfg, True)]
     stop = threading.Event()
     loop = delivery.for_machine(cfg, fleet_core, delivery.LocalTransport(store, store.hub().id))
     threads = [threading.Thread(target=srv.serve_forever, daemon=True) for srv in servers]
@@ -235,7 +264,7 @@ def serve(cfg: dict, fleet_core) -> None:
     signal.signal(signal.SIGTERM, shutdown)
     for t in threads + [worker]:
         t.start()
-    log(f"hub for {store.hub().name} on {hub_socket()} and {serve_socket()}")
+    log(f"hub for {store.hub().name} on {config.hub_socket()} and {config.serve_socket()}")
     try:
         done.wait()
     except KeyboardInterrupt:

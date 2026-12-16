@@ -196,7 +196,7 @@ def net(make_machine):
     office, laptop = make_machine("office"), make_machine("laptop")
     office.ok("setup-hub", "--url", "https://hub.example.ts.net:8445")
     # Test only: our fake serve runs as us, not as root like tailscaled.
-    office.set_config(poll_wait_seconds=1, serve_proxy_uid=os.getuid())
+    office.set_config(poll_wait_seconds=1, serve_proxy_uid=os.getuid(), whois_cache_seconds=0)
     port = free_port()
     url = f"http://127.0.0.1:{port}"
     laptop.ok("setup", "--hub", url)
@@ -208,22 +208,23 @@ class Net:
     def __init__(self, office: Machine, laptop: Machine, url: str, port: int):
         self.office, self.laptop, self.url, self.port = office, laptop, url, port
         self.serve_sock = office.data / "serve.sock"
+        self.serve: subprocess.Popen | None = None
 
     def start_hub(self, approve_laptop: bool = True) -> subprocess.Popen:
         p = self.office.spawn("hub")
         wait_for(lambda: (self.office.data / "hub.sock").exists() or p.poll() is not None)
         assert p.poll() is None, self.office.log("hub")
-        if not any(q.args[:2] == [sys.executable, str(FAKE_SERVE)] for q in self.office.procs):
-            self.serve_as("100.64.0.2", self.port)
+        if self.serve is None:
+            self.serve = self.serve_as("100.64.0.2", self.port)
         if approve_laptop:
             self.laptop.run("status")  # first contact: the hub now knows laptop-box
             self.office.ok("allow", "laptop-box")
         return p
 
-    def serve_as(self, caller_ip: str, port: int) -> subprocess.Popen:
+    def serve_as(self, caller_ip: str, port: int, mode: str = "set") -> subprocess.Popen:
         """A fake `tailscale serve` on 127.0.0.1:<port> that says the caller is caller_ip."""
         p = self.office.spawn(sys.executable, str(FAKE_SERVE), str(port), str(self.serve_sock),
-                              caller_ip, name=f"serve-{port}")
+                              caller_ip, mode, name=f"serve-{port}")
         wait_for(lambda: _port_open(port) or p.poll() is not None)
         assert p.poll() is None, self.office.log(f"serve-{port}")
         return p

@@ -166,7 +166,7 @@ def test_only_the_receiving_machine_can_ack(net, lanes):
     wait_for(lambda: "  state:     delivered" in net.laptop.ok("status", mid).splitlines())
     r = net.laptop.run("ack", mid)
     assert r.returncode == 1
-    assert r.stderr == f"cclane-multiconnect: {mid} was not sent to this machine\n"
+    assert r.stderr == f"cclane-multiconnect: no message {mid} for this machine\n"
 
 
 def test_a_second_agent_on_the_same_machine_is_refused(net):

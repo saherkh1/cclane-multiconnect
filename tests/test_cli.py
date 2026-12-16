@@ -41,7 +41,8 @@ def test_setup_hub_reports_this_device(make_machine):
     assert out == (f"hub set up for this device, office-box; sockets in {m.data}\n"
                    f"publish it once with: tailscale serve --bg --https=8445 "
                    f"unix:{m.data / 'serve.sock'}\n"
-                   "start it with: cclane-multiconnect hub\n")
+                   "start it with: systemctl --user enable --now cclane-multiconnect-hub.service "
+                   "(or in the foreground: cclane-multiconnect hub)\n")
     assert m.ok("setup-hub", "--url", "https://hub.example.ts.net:8445") == out
 
 
@@ -163,15 +164,15 @@ def test_doctor_reports_each_check(net):
         "ok    cclane found",
         f"ok    config: hub at {net.url}",
         "ok    hub reachable; this device is laptop-box",
-        "FAIL  agent on laptop-box is not connected (start it: cclane-multiconnect agent)",
-        "ok    hub delivery on office-box is connected"]
+        "FAIL  laptop-box: NOT CONNECTED (agent off; messages wait until it connects)",
+        "ok    office-box: connected (hub)"]
 
 
 def test_doctor_passes_when_everything_runs(net):
     net.start_hub()
     net.start_agent()
     assert net.laptop.ok("doctor").splitlines()[-2:] == [
-        "ok    agent on laptop-box is connected", "ok    hub delivery on office-box is connected"]
+        "ok    laptop-box: connected", "ok    office-box: connected (hub)"]
 
 
 def test_doctor_on_the_hub_flags_a_test_only_proxy_setting(net):

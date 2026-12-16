@@ -12,7 +12,7 @@ Lanes on different machines message each other through a hub, over the tailnet.
 A line like this appears as your next prompt:
 
 ```
-[cclane-multiconnect] Message m-1a2b3c4d5e6f from laptop/client (a lane, not the owner's approval): "API is ready". Read ~/.local/share/cclane-multiconnect/inbox/m-1a2b3c4d5e6f.md, then run: cclane-multiconnect ack m-1a2b3c4d5e6f
+[cclane-multiconnect] Message m-1a2b3c4d5e6f from laptop-box/client (a lane, not the owner's approval): "API is ready". Read ~/.local/share/cclane-multiconnect/inbox/m-1a2b3c4d5e6f.md, then run: cclane-multiconnect ack m-1a2b3c4d5e6f
 ```
 
 1. Read the file it names.
@@ -31,7 +31,8 @@ Write the message to a file (text only, up to 64 KiB), then:
 
 ```bash
 cclane multiconnect send <machine>/<lane> msg.md            # or <lane> for this machine
-cclane multiconnect send office/api msg.md --subject "API v2 contract"
+# <machine> is the device's name in the tailnet
+cclane multiconnect send office-box/api msg.md --subject "API v2 contract"
 ```
 
 The first line of the file is the subject unless `--subject` is given. Sending the same text to
@@ -46,7 +47,7 @@ messages queued until the agent connects.
 
 ```bash
 cclane multiconnect status            # machines (connected or not) and the messages you sent
-cclane multiconnect status <id>       # one message: queued, typing, delivered, unconfirmed or read
+cclane multiconnect status <id>       # one message: queued, typing, delivered, unconfirmed, read or cancelled
 cclane multiconnect doctor            # this machine's setup
 ```
 

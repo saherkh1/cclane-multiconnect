@@ -3,6 +3,7 @@
 JSON file named by FAKE_TAILSCALE_NODES:
   {"self_ip": "100.64.0.1",
    "nodes": {"100.64.0.1": {"id": "nOffice1", "name": "office-box", "tags": ["tag:server"]}}}
+A node may set "domain" to sit in another tailnet (default example.ts.net).
 Device names are made up; the real tailnet is never asked."""
 import json
 import os
@@ -23,10 +24,11 @@ def node(ip):
 if args[:2] == ["status", "--json"]:
     me = node(data["self_ip"])
     print(json.dumps({"Self": {"ID": me["id"], "TailscaleIPs": [data["self_ip"]],
-                               "DNSName": me["name"] + ".example.ts.net."}}))
+                               "DNSName": f"{me['name']}.{me.get('domain', 'example.ts.net')}."}}))
 elif args[:2] == ["whois", "--json"] and len(args) == 3:
     n = node(args[2])
-    print(json.dumps({"Node": {"StableID": n["id"], "Name": n["name"] + ".example.ts.net.",
+    print(json.dumps({"Node": {"StableID": n["id"],
+                               "Name": f"{n['name']}.{n.get('domain', 'example.ts.net')}.",
                                "ComputedName": n["name"], "Tags": n.get("tags")},
                       "UserProfile": {"LoginName": "tagged-devices"}}))
 else:

@@ -17,6 +17,8 @@ def _lib_dirs() -> list[Path]:
     if env:
         return [Path(env).expanduser()]
     dirs = []
+    # cclane's lib/ sits next to its bin/; an install where `cclane` is a plain copy still
+    # links fleet-watch from the checkout, so its location finds lib/ too.
     for cmd in ("cclane", "fleet-watch"):
         found = shutil.which(cmd)
         if found:

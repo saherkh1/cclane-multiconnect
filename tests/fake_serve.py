@@ -1,7 +1,10 @@
 """A stand-in for `tailscale serve`: an HTTP proxy from 127.0.0.1:<port> to the hub's serve socket
-that appends the caller's tailnet address to X-Forwarded-For, as tailscale serve does.
+that puts the caller's tailnet address in X-Forwarded-For.
 
-  python fake_serve.py <port> <serve.sock> <caller ip>
+  python fake_serve.py <port> <serve.sock> <caller ip> [set|append]
+
+set (default) replaces whatever the caller sent, as current tailscale serve does; append adds
+the address after the caller's own value, as older proxies do.
 """
 import http.client
 import socket
@@ -9,6 +12,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, SOCK, CALLER_IP = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+MODE = sys.argv[4] if len(sys.argv) > 4 else "set"
 HOP = {"host", "connection", "keep-alive", "transfer-encoding"}
 
 
@@ -26,9 +30,11 @@ class Proxy(BaseHTTPRequestHandler):
     def _forward(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
-        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in HOP | {"x-forwarded-for"}}
         seen = self.headers.get("X-Forwarded-For")
-        headers["X-Forwarded-For"] = f"{seen}, {CALLER_IP}" if seen else CALLER_IP
+        headers["X-Forwarded-For"] = (f"{seen}, {CALLER_IP}" if seen and MODE == "append"
+                                      else CALLER_IP)
         conn = UnixConnection("hub", timeout=120)
         try:
             conn.request(self.command, self.path, body=body, headers=headers)

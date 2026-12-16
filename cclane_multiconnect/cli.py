@@ -6,10 +6,11 @@ import secrets
 import sys
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import VERSION, cclane_env, config, message, tailnet
-from .client import Hub
+from .client import Hub, check_url
 from .errors import Fail
 from .store import open_store
 
@@ -18,37 +19,41 @@ PROG = "cclane-multiconnect"
 
 # ---- setup
 
-def _new_client_id(old: dict) -> str:
+def _client_id(old: dict) -> str:
+    """This machine's random id, used only to make message ids; kept once made."""
     return old.get("client_id") or secrets.token_hex(8)
 
 
 def cmd_setup_hub(a, fc) -> str:
     """Make this machine the hub. Its device comes from tailscale. Safe to run again."""
+    url = check_url(a.url)
     old = config.load_file()
     if old and old.get("role") != "hub":
         raise Fail(f"this machine is already set up to use the hub at {old.get('hub_url')}; "
                    f"remove {config.config_path()} to start over")
     device = tailnet.this_device()
-    data = config.data_dir()
-    data.mkdir(parents=True, exist_ok=True, mode=0o700)
-    data.chmod(0o700)
+    data = config.private_data_dir()
     open_store().set_hub(device)
-    config.save({**old, "role": "hub", "hub_url": a.url, "client_id": _new_client_id(old)})
-    from .hub import serve_socket
+    config.save({**old, "role": "hub", "hub_url": url, "client_id": _client_id(old)})
+    port = urllib.parse.urlsplit(url).port or 443
     return (f"hub set up for this device, {device.name}; sockets in {data}\n"
-            f"publish it once with: tailscale serve --bg --https=8445 unix:{serve_socket()}\n"
-            f"start it with: {PROG} hub")
+            f"publish it once with: tailscale serve --bg --https={port} "
+            f"unix:{config.serve_socket()}\n"
+            f"start it with: systemctl --user enable --now cclane-multiconnect-hub.service "
+            f"(or in the foreground: {PROG} hub)")
 
 
 def cmd_setup(a, fc) -> str:
     """Point this machine at the hub. Nothing to carry: tailscale tells the hub who we are."""
+    url = check_url(a.hub)
     old = config.load_file()
     if old.get("role") == "hub":
         raise Fail("this machine is the hub; it needs no setup --hub")
-    config.save({**old, "role": "machine", "hub_url": a.hub, "client_id": _new_client_id(old)})
-    return (f"this machine uses the hub at {a.hub}\n"
-            f"Contact it once (`{PROG} status`), then on the hub approve this device with "
-            f"`{PROG} allow <this device's tailscale name>`.\nStart delivery with: {PROG} agent")
+    config.save({**old, "role": "machine", "hub_url": url, "client_id": _client_id(old)})
+    return (f"this machine uses the hub at {url}\n"
+            f"Contact it once with `{PROG} status`: it answers that this device waits for "
+            f"approval, and names the `{PROG} allow <device>` command to run on the hub.\n"
+            f"Then start delivery with: {PROG} agent")
 
 
 def _hub_only() -> dict:
@@ -66,8 +71,8 @@ def cmd_allow(a, fc) -> str:
 
 def cmd_forget(a, fc) -> str:
     _hub_only()
-    open_store().forget(a.device)
-    return f"forgot {a.device}"
+    cancelled = open_store().forget(a.device)
+    return f"forgot {a.device}" + (f"; cancelled {cancelled} pending messages" if cancelled else "")
 
 
 # ---- running
@@ -84,7 +89,7 @@ def cmd_agent(a, fc) -> str:
     cfg = config.load()
     if cfg.get("role") == "hub":
         raise Fail("the hub delivers on its own machine; no agent is needed here")
-    lock = delivery.single_loop_lock(delivery.lock_path())
+    lock = delivery.single_loop_lock(config.lock_path())
     loop = delivery.for_machine(cfg, fc, delivery.HttpTransport(_hub(cfg)))
     log(f"agent: delivering to lanes of tmux session "
         f"'{cfg['cc_session']}'. Stop with Ctrl-C.")
@@ -104,8 +109,7 @@ def cmd_agent(a, fc) -> str:
 def _hub(cfg: dict) -> Hub:
     """On the hub machine, its local socket; elsewhere, the hub's tailnet URL."""
     if cfg.get("role") == "hub":
-        from .hub import hub_socket
-        return Hub(f"unix:{hub_socket()}")
+        return Hub(f"unix:{config.hub_socket()}")
     return Hub(cfg["hub_url"])
 
 
@@ -131,7 +135,7 @@ def cmd_send(a, fc) -> str:
     if not message.valid_lane(from_lane):
         raise Fail(f"lane name '{from_lane}' cannot be used: letters, digits, '_' and '-' only")
     mid = message.new_id(cfg["client_id"], from_lane, f"{to_machine}/{to_lane}", body, a.again)
-    status, row = _hub(cfg).post("/v1/messages", {
+    status, row = _hub(cfg).call("POST", "/v1/messages", {
         "id": mid, "from_lane": from_lane, "to_machine": to_machine, "to_lane": to_lane,
         "subject": message.subject_of(body, a.subject), "body": body})
     to = f"{row['to_machine']}/{row['to_lane']}"
@@ -142,7 +146,7 @@ def cmd_send(a, fc) -> str:
 
 def cmd_ack(a, fc) -> str:
     mid = message.require_id(a.id)
-    _, got = _hub(config.load()).post(f"/v1/messages/{mid}/read")
+    got = _hub(config.load()).post(f"/v1/messages/{mid}/read")
     return f"read {mid}" if got["read"] else f"read {mid} (already)"
 
 
@@ -150,24 +154,22 @@ def _when(ts) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) if ts else ""
 
 
-def machine_states(info: dict) -> list[tuple[str, bool, bool, bool]]:
-    """(name, is_hub, approved, connected) for every device the hub knows."""
+def machine_states(info: dict) -> list[tuple[str, str, bool]]:
+    """(name, state, ok) for every device the hub knows; state is the text status shows."""
     now, limit = time.time(), info["connected_seconds"]
-    return [(m["name"], bool(m["is_hub"]), bool(m["approved"]),
-             m["last_seen"] is not None and now - m["last_seen"] <= limit)
-            for m in info["machines"]]
-
-
-def _machine_line(name: str, is_hub: bool, approved: bool, connected: bool) -> str:
-    if not approved:
-        state = f"WAITING FOR APPROVAL (on the hub: {PROG} allow {name})"
-    elif is_hub:
-        state = "connected (hub)" if connected else "NOT CONNECTED (hub delivery loop is down)"
-    elif connected:
-        state = "connected"
-    else:
-        state = "NOT CONNECTED (agent off; messages wait until it connects)"
-    return f"  {name}  {state}"
+    out = []
+    for m in info["machines"]:
+        connected = m["last_seen"] is not None and now - m["last_seen"] <= limit
+        if not m["approved"]:
+            state, ok = f"WAITING FOR APPROVAL (on the hub: {PROG} allow {m['name']})", False
+        elif m["is_hub"]:
+            state, ok = ("connected (hub)" if connected
+                         else "NOT CONNECTED (hub delivery loop is down)"), connected
+        else:
+            state, ok = ("connected" if connected
+                         else "NOT CONNECTED (agent off; messages wait until it connects)"), connected
+        out.append((m["name"], state, ok))
+    return out
 
 
 def cmd_status(a, fc) -> str:
@@ -181,7 +183,8 @@ def cmd_status(a, fc) -> str:
                 ("delivered", _when(m["delivered_at"])), ("read", _when(m["read_at"])),
                 ("note", m["note"])]
         return "\n".join([m["id"]] + [f"  {k + ':':<10} {v}" for k, v in rows if v])
-    out = ["machines:"] + [_machine_line(*s) for s in machine_states(hub.get("/v1/machines"))]
+    out = ["machines:"] + [f"  {name}  {state}"
+                           for name, state, _ in machine_states(hub.get("/v1/machines"))]
     out.append(f"sent from {hub.get('/v1/me')['name']}:")
     sent = hub.get("/v1/messages")["messages"]
     for m in sent:
@@ -219,14 +222,8 @@ def cmd_doctor(a, fc) -> str:
         bad(str(e))
     else:
         ok(f"hub reachable; this device is {me['name']}")
-        for name, is_hub, approved, connected in machine_states(info):
-            what = f"hub delivery on {name}" if is_hub else f"agent on {name}"
-            if not approved:
-                bad(f"{name} is waiting for approval (on the hub: {PROG} allow {name})")
-            elif connected:
-                ok(f"{what} is connected")
-            else:
-                bad(f"{what} is not connected" + ("" if is_hub else f" (start it: {PROG} agent)"))
+        for name, state, fine in machine_states(info):
+            (ok if fine else bad)(f"{name}: {state}")
     print("\n".join(lines))
     if any(x.startswith("FAIL") for x in lines):
         raise Fail("", 1)

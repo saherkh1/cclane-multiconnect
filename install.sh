@@ -46,6 +46,13 @@ unlink_ours() {  # unlink_ours <dest> <target>
   fi
 }
 
+# The hub needs cclane and tailscale on its PATH, wherever they are installed.
+dir_of() { local p; p="$(command -v "$1" 2>/dev/null)" && dirname "$p"; }
+UNIT_PATH="$PREFIX"
+for d in "$(dir_of cclane || true)" "$(dir_of tailscale || true)" /usr/local/bin /usr/bin /bin; do
+  case ":$UNIT_PATH:" in *":$d:"*) ;; *) [ -n "$d" ] && UNIT_PATH="$UNIT_PATH:$d" ;; esac
+done
+
 unit_text() {
   cat <<UNIT_EOF
 [Unit]
@@ -54,7 +61,7 @@ After=network-online.target
 
 [Service]
 ExecStart=$REPO/bin/cclane-multiconnect hub
-Environment=PATH=$PREFIX:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$UNIT_PATH
 Restart=on-failure
 RestartSec=3
 

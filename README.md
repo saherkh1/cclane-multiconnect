@@ -37,11 +37,12 @@ You do **not** need it if all your lanes live on one machine.
 ## What it does
 
 ```text
-  laptop                                        office server (the hub)
+  laptop-box                                    office-box (the hub)   
   ┌──────────────────────────┐                  ┌──────────────────────────────┐
-  │ lane "client"            │                  │ hub (loopback only)          │
+  │ lane "client"            │                  │ hub (unix sockets, reached   │
+  │                          │                  │  only via tailscale serve)   │
   │   cclane multiconnect    │                  │   ├─ message log             │
-  │   send api msg.md ───────┼──── tailnet ───▶ │   ├─ types the line into     │
+  │   send office-box/api ───┼──── tailnet ───▶ │   ├─ types the line into     │
   │                          │                  │   │  lane "api" (tmux)       │
   │ agent ◀── one outgoing ──┼──── tailnet ──── │   └─ holds messages for the  │
   │   connection to the hub  │                  │      laptop until its agent  │
@@ -96,7 +97,7 @@ prompt holds exactly its line.
 The names below (`office-box`, `laptop-box`, `hub.example.ts.net`) are examples. A machine's name
 is the name its device has in your tailnet.
 
-**On the hub machine** (Linux with systemd):
+**On the hub machine** (Linux with systemd; the hub runs on Linux only):
 
 ```bash
 git clone https://github.com/saherkh1/cclane-multiconnect ~/git/cclane-multiconnect
@@ -112,10 +113,11 @@ tailscale serve --bg --https=8445 unix:$HOME/.local/share/cclane-multiconnect/se
 git clone https://github.com/saherkh1/cclane-multiconnect ~/git/cclane-multiconnect
 cd ~/git/cclane-multiconnect && ./install.sh
 cclane-multiconnect setup --hub https://hub.example.ts.net:8445
-cclane-multiconnect status          # first contact: the hub now knows this device
+cclane-multiconnect status          # first contact: answers "waiting for approval"
 ```
 
-Then approve that device once, on the hub: `cclane-multiconnect allow laptop-box`.
+That first `status` is expected to fail with "this device (laptop-box) is waiting for approval".
+Approve the device once, on the hub: `cclane-multiconnect allow laptop-box`.
 
 When you want a machine's lanes to receive messages, start its agent in a terminal or a tmux
 window and leave it running (Ctrl-C stops it):
@@ -152,7 +154,12 @@ Check any machine with `cclane-multiconnect doctor`.
 - **Nothing local can pose as another device.** Processes on the hub machine use their own
   socket. There the caller is always the hub's own device, and forwarding headers are ignored.
 - **Approval.** A device that contacts the hub for the first time waits until you run
-  `cclane-multiconnect allow <device>` on the hub. `forget` removes a device again.
+  `cclane-multiconnect allow <device>` on the hub. A new device can never take the name of an
+  approved one. `forget` removes a device again and cancels its pending messages. Only devices of
+  the hub's own tailnet count, not devices shared in from another tailnet. Machines on a LAN
+  behind a Tailscale subnet router arrive as that router's device.
+- **Never off the tailnet.** Other machines accept only a hub URL on the tailnet
+  (`https://<device>.<tailnet>.ts.net` or a tailnet address).
 - **No secrets.** There are no keys or passwords. Messages are plain notes between your own lanes.
   Do not put passwords or tokens in them. The hub's database, log and sockets can be read only
   by their owner.

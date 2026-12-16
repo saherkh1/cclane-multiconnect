@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from cclane_multiconnect import message
+from conftest import expected_line
 from cclane_multiconnect.agent import Agent, LocalTransport
 from cclane_multiconnect.errors import Fail
 from cclane_multiconnect.lane import NotSafe
@@ -51,8 +51,7 @@ def world(tmp_path):
 
 
 def line(inbox) -> tuple[str, str]:
-    return ("client", message.typed_line(MID, "office-box/api", "hello",
-                                         str(inbox / f"{MID}.md")))
+    return ("client", expected_line(MID, "office-box/api", "hello", inbox))
 
 
 def test_one_pass_types_once_and_marks_delivered(world):
@@ -68,8 +67,8 @@ def test_one_pass_types_once_and_marks_delivered(world):
 def test_claimed_but_never_typed_is_delivered_after_a_restart(world):
     store, typist, agent, inbox = world
     a = agent()
-    a._set(MID, "claiming")
-    assert store.claim(MID, "nLaptop") is True  # then the process died
+    a._set(MID, "claiming", "tok-1")
+    assert store.claim(MID, "nLaptop", "tok-1") is True  # then the process died
     agent().run_once(wait=0)
     assert typist.lines == [line(inbox)]
     assert store.get(MID)["state"] == "delivered"
@@ -132,3 +131,15 @@ def test_one_failing_message_does_not_block_the_next(world):
     a.run_once(wait=0)
     assert [ln[1].split()[2] for ln in typist.lines] == [second]
     assert store.get(second)["state"] == "delivered"
+
+
+def test_two_loops_of_one_device_never_both_type(world, tmp_path):
+    store, typist, agent, inbox = world
+    other = Agent(LocalTransport(store, "nLaptop"), typist, tmp_path / "other-agent.db",
+                  tmp_path / "other-inbox", say=lambda text: None)
+    first = agent()
+    store.claim(MID, "nLaptop", "someone-else")  # the other loop claimed first
+    first.run_once(wait=0)
+    other.run_once(wait=0)
+    assert typist.lines == []
+    assert store.get(MID)["state"] == "typing"

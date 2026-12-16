@@ -4,6 +4,7 @@ HTTP errors come back as the error classes the hub raised (NotFound, Conflict...
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import socket
 import ssl
@@ -14,6 +15,27 @@ from .errors import HTTP_STATUS, Fail
 
 USER_AGENT = "cclane-multiconnect"
 _BY_STATUS = {status: cls for cls, status in HTTP_STATUS.items()}
+
+
+_TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+URL_RULE = ("the hub URL must be https://<device>.<tailnet>.ts.net[:port] or https://<tailnet "
+            "address>[:port]")
+
+
+def check_url(url: str) -> str:
+    """The hub URL, if it stays on the tailnet: https to a *.ts.net name or a tailnet address.
+    Plain http only to this machine (a local test proxy). Fail otherwise."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower()
+    try:
+        on_tailnet = any(ipaddress.ip_address(host) in net for net in _TAILNET_NETS)
+    except ValueError:
+        on_tailnet = host.endswith(".ts.net")
+    if parts.scheme == "https" and on_tailnet:
+        return url.rstrip("/")
+    if parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return url.rstrip("/")
+    raise Fail(f"{URL_RULE} (got {url})")
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -29,7 +51,7 @@ class _UnixConnection(http.client.HTTPConnection):
 
 class Hub:
     def __init__(self, url: str):
-        self.url = url.rstrip("/")
+        self.url = url if url.startswith("unix:") else check_url(url)
 
     def _connection(self, timeout: float) -> tuple[http.client.HTTPConnection, str]:
         if self.url.startswith("unix:"):
@@ -38,10 +60,8 @@ class Hub:
         if parts.scheme == "https":
             conn = http.client.HTTPSConnection(parts.netloc, timeout=timeout,
                                                context=ssl.create_default_context())
-        elif parts.scheme == "http":
-            conn = http.client.HTTPConnection(parts.netloc, timeout=timeout)
         else:
-            raise Fail(f"hub URL must start with https://: {self.url}")
+            conn = http.client.HTTPConnection(parts.netloc, timeout=timeout)
         return conn, parts.path.rstrip("/")
 
     def call(self, method: str, path: str, body: dict | None = None,
@@ -73,5 +93,5 @@ class Hub:
         return self.call("GET", path + ("?" + urllib.parse.urlencode(q) if q else ""),
                          timeout=timeout)[1]
 
-    def post(self, path: str, body: dict | None = None) -> tuple[int, Any]:
-        return self.call("POST", path, body or {})
+    def post(self, path: str, body: dict | None = None) -> Any:
+        return self.call("POST", path, body or {})[1]

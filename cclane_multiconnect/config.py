@@ -10,6 +10,7 @@ from .errors import Fail
 
 DEFAULTS: dict[str, Any] = {
     "serve_proxy_uid": 0,  # who may talk on serve.sock: tailscaled runs as root
+    "whois_cache_seconds": 10,
     "cc_session": "cc",
     "poll_wait_seconds": 20,
     "connected_seconds": 60,
@@ -27,6 +28,29 @@ def config_dir() -> Path:
 def data_dir() -> Path:
     env = os.environ.get("CCLANE_MULTICONNECT_DATA")
     return Path(env).expanduser() if env else Path.home() / ".local/share/cclane-multiconnect"
+
+
+def private_data_dir() -> Path:
+    """The data dir, created if needed and readable only by its owner (700)."""
+    d = data_dir()
+    d.mkdir(parents=True, exist_ok=True, mode=0o700)
+    d.chmod(0o700)
+    return d
+
+
+def hub_socket() -> Path:
+    """The hub's socket for this machine's own commands and lanes."""
+    return data_dir() / "hub.sock"
+
+
+def serve_socket() -> Path:
+    """The hub's socket for tailscale serve, and nothing else."""
+    return data_dir() / "serve.sock"
+
+
+def lock_path() -> Path:
+    """Held by the one delivery loop (hub or agent) of this machine."""
+    return data_dir() / "delivery.lock"
 
 
 def config_path() -> Path:

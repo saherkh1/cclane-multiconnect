@@ -28,8 +28,12 @@ class Forbidden(Fail):
 
 
 class Conflict(Fail):
-    """The thing is not in a state that allows this (already paired, not delivered yet...)."""
+    """The thing is not in a state that allows this (id reused, not delivered yet...)."""
 
 
-HTTP_STATUS = {BadRequest: 400, Forbidden: 403, NotFound: 404,
+class MethodNotAllowed(Fail):
+    """The path exists, the method does not."""
+
+
+HTTP_STATUS = {BadRequest: 400, Forbidden: 403, NotFound: 404, MethodNotAllowed: 405,
                Conflict: 409, TooLarge: 413}
