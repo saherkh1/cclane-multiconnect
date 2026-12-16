@@ -46,23 +46,12 @@ def test_me_names_the_device_through_serve_and_this_machine_locally(net):
         200, {"name": "office-box", "via": "local"})
 
 
-def test_a_new_device_waits_until_it_is_allowed(net, make_machine):
+def test_a_device_of_the_own_tailnet_is_accepted_at_first_contact(net, make_machine):
     net.start_hub()
     tablet = make_machine("tablet")
     port = free_port()
     net.serve_as("100.64.0.3", port)
     tablet.ok("setup", "--hub", f"http://127.0.0.1:{port}")
-
-    r = tablet.run("status")
-    assert r.returncode == 1
-    assert r.stderr == ("cclane-multiconnect: this device (tablet-box) is waiting for approval: "
-                        "on the hub run `cclane-multiconnect allow tablet-box`\n")
-    assert ("  tablet-box  WAITING FOR APPROVAL (on the hub: cclane-multiconnect allow tablet-box)"
-            in net.office.ok("status").splitlines())
-    refused = net.laptop.run("send", "tablet-box/x", "--from", "client", input="hi\n")
-    assert refused.stderr == "cclane-multiconnect: no approved machine named tablet-box\n"
-
-    assert net.office.ok("allow", "tablet-box") == "allowed tablet-box\n"
     assert tablet.ok("status").splitlines() == [
         "machines:",
         "  laptop-box  NOT CONNECTED (agent off; messages wait until it connects)",
@@ -70,6 +59,15 @@ def test_a_new_device_waits_until_it_is_allowed(net, make_machine):
         "  tablet-box  NOT CONNECTED (agent off; messages wait until it connects)",
         "sent from tablet-box:",
         "  (none)"]
+    assert msg_id(net.laptop.ok("send", "tablet-box/x", "--from", "client", input="hi\n"))
+
+
+def test_a_machine_that_never_contacted_the_hub_cannot_be_addressed(net):
+    net.start_hub()
+    r = net.laptop.run("send", "tablet-box/x", "--from", "client", input="hi\n")
+    assert r.returncode == 1
+    assert r.stderr == ("cclane-multiconnect: no machine named tablet-box (it has not contacted "
+                        "the hub yet)\n")
 
 
 def test_a_device_not_in_the_tailnet_is_refused(net):
@@ -95,7 +93,7 @@ def test_forged_address_kept_by_an_appending_proxy_is_refused(net):
 
 
 def test_two_forwarded_for_headers_are_refused(net):
-    net.start_hub(approve_laptop=False)
+    net.start_hub(contact_laptop=False)
     conn = UnixConnection(net.serve_sock)
     conn.putrequest("GET", "/v1/me")
     conn.putheader("X-Forwarded-For", "100.64.0.1")
@@ -126,17 +124,17 @@ def test_a_device_of_another_tailnet_is_refused(net, tailnet):
         403, {"error": "caller is not a device of this tailnet"})
 
 
-def test_a_new_device_cannot_take_an_approved_device_name(net, tailnet):
+def test_the_device_tailscale_names_now_gets_the_name(net, tailnet):
     data = json.loads(tailnet.read_text())
-    data["nodes"]["100.64.0.5"] = {"id": "nImpost5CNTRL", "name": "laptop-box"}
+    data["nodes"]["100.64.0.5"] = {"id": "nNewLap5CNTRL", "name": "laptop-box"}
     tailnet.write_text(json.dumps(data))
     net.start_hub()
     port = free_port()
     net.serve_as("100.64.0.5", port)
-    assert over_http(f"http://127.0.0.1:{port}/v1/me") == (403, {"error": (
-        "this device (laptop-box~nImpost5) is waiting for approval: on the hub run "
-        "`cclane-multiconnect allow laptop-box~nImpost5`")})
-    assert over_http(net.url + "/v1/me") == (200, {"name": "laptop-box", "via": "tailscale"})
+    assert over_http(f"http://127.0.0.1:{port}/v1/me") == (
+        200, {"name": "laptop-box", "via": "tailscale"})
+    names = [line.split()[0] for line in net.office.ok("status").splitlines()[1:4]]
+    assert names == ["laptop-box", "laptop-box~nLaptop2", "office-box"]
 
 
 def test_local_process_cannot_pose_as_another_device_on_the_local_socket(net, lanes):
@@ -157,18 +155,18 @@ def test_local_process_cannot_pose_as_another_device_on_the_local_socket(net, la
 
 def test_local_process_cannot_use_the_serve_socket(net):
     net.office.set_config(serve_proxy_uid=0)  # production: only root (tailscaled) may connect
-    net.start_hub(approve_laptop=False)
+    net.start_hub(contact_laptop=False)
     got = over_socket(net.serve_sock, "GET", "/v1/me", {"X-Forwarded-For": "100.64.0.2"})
     assert got == (403, {"error": "this socket is only for tailscale serve"})
 
 
 def test_serve_without_a_caller_address_is_refused(net):
-    net.start_hub(approve_laptop=False)
+    net.start_hub(contact_laptop=False)
     assert over_socket(net.serve_sock, "GET", "/v1/me") == (
         403, {"error": "no caller address from tailscale serve"})
 
 
-def test_forget_cancels_pending_messages_and_sends_the_device_back_to_waiting(net):
+def test_forget_cancels_pending_messages(net):
     net.start_hub()
     to_laptop = msg_id(net.office.ok("send", "laptop-box/client", "--from", "api", input="a\n"))
     from_laptop = msg_id(net.laptop.ok("send", "office-box/nolane", "--from", "client",
@@ -179,19 +177,13 @@ def test_forget_cancels_pending_messages_and_sends_the_device_back_to_waiting(ne
     assert f"  {to_laptop}  to (forgotten device)/client  cancelled  a  (cancelled: laptop-box " \
            "was forgotten)" in lines
     assert "  state:     cancelled" in net.office.ok("status", to_laptop).splitlines()
-    r = net.laptop.run("status")
-    assert r.returncode == 1
-    assert r.stderr == ("cclane-multiconnect: this device (laptop-box) is waiting for approval: "
-                        "on the hub run `cclane-multiconnect allow laptop-box`\n")
-    net.office.ok("allow", "laptop-box")
-    r = net.laptop.run("status", from_laptop)
+    r = net.laptop.run("status", from_laptop)  # still in the tailnet: back at its next contact
+    assert r.returncode == 0
     assert "  state:     cancelled" in r.stdout.splitlines()
 
 
 def test_admin_commands_refuse_what_they_cannot_do(net, make_machine):
     net.start_hub()
-    assert net.office.run("allow", "nobody").stderr == (
-        "cclane-multiconnect: no device named nobody has contacted the hub\n")
     assert net.office.run("forget", "office-box").stderr == (
         "cclane-multiconnect: no device named office-box (the hub's own device cannot be "
         "forgotten)\n")
@@ -200,7 +192,8 @@ def test_admin_commands_refuse_what_they_cannot_do(net, make_machine):
     assert net.laptop.run("setup-hub", "--url", "https://hub.example.ts.net:8445").stderr == (
         f"cclane-multiconnect: this machine is already set up to use the hub at {net.url}; "
         f"remove {net.laptop.conf / 'config.json'} to start over\n")
-    assert net.laptop.run("allow", "x").stderr == "cclane-multiconnect: run this on the hub machine\n"
+    assert net.laptop.run("forget", "x").stderr == "cclane-multiconnect: run this on the hub machine\n"
+    assert net.office.run("allow", "laptop-box").returncode == 2  # no such command any more
 
 
 def test_a_hub_url_off_the_tailnet_is_refused(make_machine):

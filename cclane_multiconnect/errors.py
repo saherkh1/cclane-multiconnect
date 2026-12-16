@@ -24,7 +24,7 @@ class NotFound(Fail):
 
 
 class Forbidden(Fail):
-    """The caller may not do this (another machine's message, an unknown or unapproved device)."""
+    """The caller may not do this (another machine's message, a device outside this tailnet)."""
 
 
 class Conflict(Fail):

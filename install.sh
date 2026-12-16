@@ -115,7 +115,8 @@ if [ "$HUB" = 1 ]; then
 else
   echo
   echo "Next: cclane-multiconnect setup --hub https://<hub device>.<tailnet>.ts.net:8445"
-  echo "then approve this device on the hub, and start delivery by hand when you want it:"
+  echo "then make first contact with: cclane-multiconnect status"
+  echo "and start delivery by hand when you want it:"
   echo "  cclane-multiconnect agent"
 fi
 case ":$PATH:" in *":$PREFIX:"*) ;; *) echo "! $PREFIX is not on your PATH" ;; esac

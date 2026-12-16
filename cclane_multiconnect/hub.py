@@ -8,8 +8,9 @@
               headers such as X-Forwarded-For are never read here, so nothing local can pose as
               another device.
 Also refused on serve.sock: the hub's own device (a local process that went out to the tailnet
-URL; local callers use hub.sock), devices of another tailnet, and devices not approved yet (until
-the owner runs `cclane-multiconnect allow`). Both sockets are mode 600 in a 700 folder. Linux
+URL; local callers use hub.sock), devices of another tailnet (shared in), and addresses tailscaled
+cannot name. Every device of the hub's own tailnet is let in at its first contact (the owner's
+rule). Both sockets are mode 600 in a 700 folder. Linux
 only (SO_PEERCRED).
 """
 from __future__ import annotations
@@ -78,8 +79,8 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def _caller(self) -> tuple[Device, str]:
-        """(device, via). On hub.sock always the hub's own device; on serve.sock the approved
-        device of this tailnet that tailscaled says is behind the forwarded address."""
+        """(device, via). On hub.sock always the hub's own device; on serve.sock the device of
+        this tailnet that tailscaled says is behind the forwarded address."""
         hub = self.store.hub()
         if not self.from_serve:
             return hub, "local"
@@ -95,12 +96,8 @@ class Handler(BaseHTTPRequestHandler):
             raise Forbidden("the hub's own device must use the local socket, not tailscale serve")
         if not message.valid_machine(device.name):
             raise Forbidden(f"device name {device.name!r} cannot be used as a machine name")
-        known = self.store.seen(device)
-        if not known:
-            name = self.store.waiting_name(device.id)
-            raise Forbidden(f"this device ({name}) is waiting for approval: on the hub run "
-                            f"`cclane-multiconnect allow {name}`")
-        return known, "tailscale"
+        self.store.seen(device)
+        return Device(device.id, device.name), "tailscale"
 
     def _input(self) -> dict:
         raw_length = self.headers.get("Content-Length", "0")

@@ -89,7 +89,7 @@ def test_send_to_an_unknown_machine_is_refused(net):
     net.start_hub()
     r = net.laptop.run("send", "phone/x", "--from", "client", input="x\n")
     assert r.returncode == 1
-    assert r.stderr == "cclane-multiconnect: no approved machine named phone\n"
+    assert r.stderr == "cclane-multiconnect: no machine named phone (it has not contacted the hub yet)\n"
 
 
 def test_hub_down_is_said_plainly(net):
@@ -134,7 +134,7 @@ def test_line_stays_within_400_chars_by_cutting_the_subject():
     line = message.typed_line("m-0123456789ab", "laptop-box/client", "s" * 119 + "…", path,
                               home="/home/someone")
     assert len(line) == 400
-    head = '[cclane-multiconnect] Message m-0123456789ab from laptop-box/client (a lane, not the owner\'s approval): "'
+    head = '[cclane-multiconnect] Message m-0123456789ab from laptop-box/client (sent by a lane, not the owner\'s words or approval): "'
     tail = f'". Read {path}, then run: cclane-multiconnect ack m-0123456789ab'
     assert line == head + "s" * (400 - len(head) - len(tail) - 1) + "…" + tail
 

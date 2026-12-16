@@ -51,8 +51,7 @@ def cmd_setup(a, fc) -> str:
         raise Fail("this machine is the hub; it needs no setup --hub")
     config.save({**old, "role": "machine", "hub_url": url, "client_id": _client_id(old)})
     return (f"this machine uses the hub at {url}\n"
-            f"Contact it once with `{PROG} status`: it answers that this device waits for "
-            f"approval, and names the `{PROG} allow <device>` command to run on the hub.\n"
+            f"Check it with `{PROG} status` (this device's first contact makes it reachable).\n"
             f"Then start delivery with: {PROG} agent")
 
 
@@ -61,12 +60,6 @@ def _hub_only() -> dict:
     if cfg.get("role") != "hub":
         raise Fail("run this on the hub machine")
     return cfg
-
-
-def cmd_allow(a, fc) -> str:
-    _hub_only()
-    open_store().approve(a.device)
-    return f"allowed {a.device}"
 
 
 def cmd_forget(a, fc) -> str:
@@ -160,9 +153,7 @@ def machine_states(info: dict) -> list[tuple[str, str, bool]]:
     out = []
     for m in info["machines"]:
         connected = m["last_seen"] is not None and now - m["last_seen"] <= limit
-        if not m["approved"]:
-            state, ok = f"WAITING FOR APPROVAL (on the hub: {PROG} allow {m['name']})", False
-        elif m["is_hub"]:
+        if m["is_hub"]:
             state, ok = ("connected (hub)" if connected
                          else "NOT CONNECTED (hub delivery loop is down)"), connected
         else:
@@ -247,11 +238,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--hub", required=True, help="the hub's tailnet URL")
     s.set_defaults(fn=cmd_setup)
 
-    s = sub.add_parser("allow", help="hub: approve a tailnet device that contacted the hub")
-    s.add_argument("device", help="its tailscale device name")
-    s.set_defaults(fn=cmd_allow)
 
-    s = sub.add_parser("forget", help="hub: remove a device (it must be approved again)")
+    s = sub.add_parser("forget", help="hub: remove a device and cancel its pending messages")
     s.add_argument("device")
     s.set_defaults(fn=cmd_forget)
 

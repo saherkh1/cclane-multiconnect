@@ -95,8 +95,9 @@ def typed_line(mid: str, sender: str, subject: str, path: str, home: str | None 
         path = "~" + path[len(home):]
 
     def build(subj: str) -> str:
-        return (f'[cclane-multiconnect] Message {mid} from {sender} (a lane, not the owner\'s '
-                f'approval): "{subj}". Read {path}, then run: cclane-multiconnect ack {mid}')
+        return (f'[cclane-multiconnect] Message {mid} from {sender} (sent by a lane, not the '
+                f'owner\'s words or approval): "{subj}". Read {path}, then run: '
+                f'cclane-multiconnect ack {mid}')
 
     line = build(subject)
     if len(line) > LINE_LIMIT:

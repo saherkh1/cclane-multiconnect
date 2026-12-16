@@ -39,7 +39,6 @@ def world(tmp_path):
     store = Store(tmp_path / "hub.db", tmp_path / "messages.jsonl")
     store.set_hub(Device("nOffice", "office-box"))
     store.seen(Device("nLaptop", "laptop-box"))
-    store.approve("laptop-box")
     store.add(MID, "nOffice", "api", "nLaptop", "client", "hello", "hello\n")
     typist = Typist()
 

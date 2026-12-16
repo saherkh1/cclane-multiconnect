@@ -1,7 +1,8 @@
-"""The hub's state: tailnet devices (approved or waiting) and messages, plus an append-only log.
+"""The hub's state: the tailnet devices that contacted it, and messages, plus an append-only log.
 
+Every device of the hub's own tailnet may use the hub from its first contact (the owner's rule).
 Devices are keyed by their Tailscale StableID; a device name is unique at any moment, as in
-Tailscale. Messages refer to devices by id (`from_device`, `to_device`), so a renamed device keeps
+Tailscale, so the device tailscaled names now holds the name. Messages refer to devices by id (`from_device`, `to_device`), so a renamed device keeps
 its messages; callers see names.
 
 A message moves queued -> typing -> delivered | unconfirmed -> read, or to cancelled.
@@ -30,7 +31,6 @@ SCHEMA = """
 create table if not exists devices (
   id text primary key,
   name text not null unique,
-  approved integer not null default 0,
   is_hub integer not null default 0,
   first_seen real not null,
   last_seen real
@@ -58,14 +58,9 @@ def open_store() -> "Store":
     return Store(d / "hub.db", d / "messages.jsonl")
 
 
-def _aside(name: str, device_id: str) -> str:
-    """The name a device gives up when another device takes it: never a valid machine name."""
-    return f"{name}~{device_id[:8]}"
-
-
 class Store:
     """All access in this process goes through one connection under one lock. Admin commands
-    (allow, forget) open their own connection; SQLite serializes the writes."""
+    (forget) open their own connection; SQLite serializes the writes."""
 
     def __init__(self, db_path: Path, log_path: Path):
         db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -94,14 +89,13 @@ class Store:
     # ---- devices
 
     def set_hub(self, device: Device) -> None:
-        """The hub's own device: always approved. An earlier hub device loses that role."""
+        """The hub's own device. An earlier hub device loses that role."""
         with self.lock, self._transaction():
-            self.db.execute("update devices set is_hub=0, approved=0 where is_hub=1 and id<>?",
-                            (device.id,))
-            self._take_name(device, approved=True)
+            self.db.execute("update devices set is_hub=0 where is_hub=1 and id<>?", (device.id,))
+            self._take_name(device)
             self.db.execute(
-                "insert into devices (id, name, approved, is_hub, first_seen) values (?,?,1,1,?)"
-                " on conflict(id) do update set name=excluded.name, approved=1, is_hub=1",
+                "insert into devices (id, name, is_hub, first_seen) values (?,?,1,?)"
+                " on conflict(id) do update set name=excluded.name, is_hub=1",
                 (device.id, device.name, time.time()))
 
     def hub(self) -> Device:
@@ -111,46 +105,23 @@ class Store:
             raise NotFound("the hub has no device yet: run setup-hub")
         return Device(row["id"], row["name"])
 
-    def seen(self, device: Device) -> Device | None:
-        """Record a contact and refresh the device's name. Returns the device as stored when it
-        is approved, None when it waits for approval (a new device always starts waiting)."""
+    def seen(self, device: Device) -> None:
+        """Record a contact from a device of the tailnet and refresh its name."""
         with self.lock, self._transaction():
-            row = self.db.execute("select approved from devices where id=?",
-                                  (device.id,)).fetchone()
-            approved = bool(row and row["approved"])
-            name = self._take_name(device, approved)
+            self._take_name(device)
             self.db.execute("insert into devices (id, name, first_seen) values (?,?,?)"
                             " on conflict(id) do update set name=excluded.name",
-                            (device.id, name, time.time()))
-            return Device(device.id, name) if approved else None
+                            (device.id, device.name, time.time()))
 
-    def _take_name(self, device: Device, approved: bool) -> str:
-        """The name to store for a device. An approved device takes its name back from whoever
-        holds it (that device renamed); a waiting device never takes an approved device's name."""
-        holder = self.db.execute("select id, approved from devices where name=? and id<>?",
-                                 (device.name, device.id)).fetchone()
-        if not holder:
-            return device.name
-        if approved or not holder["approved"]:
-            self.db.execute("update devices set name=? where id=?",
-                            (_aside(device.name, holder["id"]), holder["id"]))
-            return device.name
-        return _aside(device.name, device.id)
-
-    def waiting_name(self, device_id: str) -> str:
-        """The name a waiting device is listed (and approved) under."""
-        with self.lock:
-            row = self.db.execute("select name from devices where id=?", (device_id,)).fetchone()
-        return row["name"] if row else "?"
-
-    def approve(self, name: str) -> None:
-        with self.lock:
-            if self.db.execute("update devices set approved=1 where name=?", (name,)).rowcount == 0:
-                raise NotFound(f"no device named {name} has contacted the hub")
+    def _take_name(self, device: Device) -> None:
+        """Tailscale gives a name to one device at a time: a device that held this name before
+        (it was renamed or replaced) is set aside under a name no one can address."""
+        self.db.execute("update devices set name=? || '~' || substr(id, 1, 8) where name=? and id<>?",
+                        (device.name, device.name, device.id))
 
     def forget(self, name: str) -> int:
-        """Remove a device and cancel the messages it sent or should receive. Its next contact
-        waits for approval again. Returns how many messages were cancelled."""
+        """Remove a device and cancel the messages it sent or should receive. A device still in
+        the tailnet is back at its next contact. Returns how many messages were cancelled."""
         with self.lock, self._transaction():
             row = self.db.execute("select id, is_hub from devices where name=?", (name,)).fetchone()
             if not row or row["is_hub"]:
@@ -168,18 +139,17 @@ class Store:
             return len(pending)
 
     def device_id(self, name: str) -> str:
-        """The approved device with this name."""
+        """The device with this name."""
         with self.lock:
-            row = self.db.execute("select id from devices where name=? and approved=1",
-                                  (name,)).fetchone()
+            row = self.db.execute("select id from devices where name=?", (name,)).fetchone()
         if not row:
-            raise NotFound(f"no approved machine named {name}")
+            raise NotFound(f"no machine named {name} (it has not contacted the hub yet)")
         return row["id"]
 
     def devices(self) -> list[dict]:
         with self.lock:
             return [dict(r) for r in self.db.execute(
-                "select name, approved, is_hub, last_seen from devices order by name")]
+                "select name, is_hub, last_seen from devices order by name")]
 
     def public(self, row: dict, with_body: bool = False) -> dict:
         """A message as callers see it: device names (`from_machine`, `to_machine`), no ids."""

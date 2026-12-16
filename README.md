@@ -67,7 +67,7 @@ You do **not** need it if all your lanes live on one machine.
 - **Who sent it.** Every delivered line names the sender's machine and lane:
 
   ```text
-  [cclane-multiconnect] Message m-1a2b3c4d5e6f from laptop/client (a lane, not the owner's approval): "API is ready". Read ~/.local/share/cclane-multiconnect/inbox/m-1a2b3c4d5e6f.md, then run: cclane-multiconnect ack m-1a2b3c4d5e6f
+  [cclane-multiconnect] Message m-1a2b3c4d5e6f from laptop/client (sent by a lane, not the owner's words or approval): "API is ready". Read ~/.local/share/cclane-multiconnect/inbox/m-1a2b3c4d5e6f.md, then run: cclane-multiconnect ack m-1a2b3c4d5e6f
   ```
 - **Never twice.** The same message is never typed into a lane twice, also across restarts. If a
   machine restarts in the middle of typing a line, the message is marked *unconfirmed* instead of
@@ -113,11 +113,11 @@ tailscale serve --bg --https=8445 unix:$HOME/.local/share/cclane-multiconnect/se
 git clone https://github.com/saherkh1/cclane-multiconnect ~/git/cclane-multiconnect
 cd ~/git/cclane-multiconnect && ./install.sh
 cclane-multiconnect setup --hub https://hub.example.ts.net:8445
-cclane-multiconnect status          # first contact: answers "waiting for approval"
+cclane-multiconnect status          # first contact: from now on other lanes can reach this machine
 ```
 
-That first `status` is expected to fail with "this device (laptop-box) is waiting for approval".
-Approve the device once, on the hub: `cclane-multiconnect allow laptop-box`.
+Every device of your own tailnet may use the hub from its first contact; there is nothing to
+approve.
 
 When you want a machine's lanes to receive messages, start its agent in a terminal or a tmux
 window and leave it running (Ctrl-C stops it):
@@ -133,13 +133,13 @@ Check any machine with `cclane-multiconnect doctor`.
 | Command | What it does |
 |---|---|
 | `send <machine>/<lane> [file]` | Send a text message (file or stdin, up to 64 KiB). `<lane>` alone means this machine. `--subject`, `--again`, `--from <lane>` outside tmux. |
-| `status [id]` | Machines (connected, not connected, waiting for approval) and the messages you sent, or one message in detail. |
+| `status [id]` | Machines (connected or not connected) and the messages you sent, or one message in detail. |
 | `ack <id>` | The receiving lane confirms it read a message. |
 | `doctor` | Check this machine's setup. |
 | `agent` | Deliver to this machine's lanes (non-hub machines; foreground). |
 | `hub` | Run the hub (normally from its systemd unit). |
 | `setup-hub`, `setup` | Set up the hub machine, or point another machine at it. |
-| `allow <device>`, `forget <device>` | On the hub: approve a device that contacted it, or remove one. |
+| `forget <device>` | On the hub: remove a device and cancel its pending messages (a device still in the tailnet is back at its next contact). |
 
 ## Security
 
@@ -153,11 +153,12 @@ Check any machine with `cclane-multiconnect doctor`.
   send no user login, work the same way.
 - **Nothing local can pose as another device.** Processes on the hub machine use their own
   socket. There the caller is always the hub's own device, and forwarding headers are ignored.
-- **Approval.** A device that contacts the hub for the first time waits until you run
-  `cclane-multiconnect allow <device>` on the hub. A new device can never take the name of an
-  approved one. `forget` removes a device again and cancels its pending messages. Only devices of
-  the hub's own tailnet count, not devices shared in from another tailnet. Machines on a LAN
-  behind a Tailscale subnet router arrive as that router's device.
+- **Your tailnet's devices, no others.** Every device of the hub's own tailnet may use the hub
+  from its first contact, under its Tailscale name. A device shared in from another tailnet is
+  refused, and so is an address tailscaled cannot name. When Tailscale gives a name to another
+  device (a rename or a replaced machine), the device that held it is set aside, so a name always
+  means the device Tailscale names now. Machines on a LAN behind a Tailscale subnet router arrive
+  as that router's device.
 - **Never off the tailnet.** Other machines accept only a hub URL on the tailnet
   (`https://<device>.<tailnet>.ts.net` or a tailnet address).
 - **No secrets.** There are no keys or passwords. Messages are plain notes between your own lanes.

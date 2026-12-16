@@ -210,15 +210,14 @@ class Net:
         self.serve_sock = office.data / "serve.sock"
         self.serve: subprocess.Popen | None = None
 
-    def start_hub(self, approve_laptop: bool = True) -> subprocess.Popen:
+    def start_hub(self, contact_laptop: bool = True) -> subprocess.Popen:
         p = self.office.spawn("hub")
         wait_for(lambda: (self.office.data / "hub.sock").exists() or p.poll() is not None)
         assert p.poll() is None, self.office.log("hub")
         if self.serve is None:
             self.serve = self.serve_as("100.64.0.2", self.port)
-        if approve_laptop:
-            self.laptop.run("status")  # first contact: the hub now knows laptop-box
-            self.office.ok("allow", "laptop-box")
+        if contact_laptop:
+            self.laptop.ok("status")  # first contact: the hub now knows laptop-box
         return p
 
     def serve_as(self, caller_ip: str, port: int, mode: str = "set") -> subprocess.Popen:
@@ -245,8 +244,8 @@ def msg_id(send_output: str) -> str:
 
 
 def expected_line(mid: str, sender: str, subject: str, inbox: Path) -> str:
-    return (f'[cclane-multiconnect] Message {mid} from {sender} (a lane, not the owner\'s '
-            f'approval): "{subject}". Read {inbox / (mid + ".md")}, then run: '
+    return (f'[cclane-multiconnect] Message {mid} from {sender} (sent by a lane, not the owner\'s '
+            f'words or approval): "{subject}". Read {inbox / (mid + ".md")}, then run: '
             f"cclane-multiconnect ack {mid}")
 
 
