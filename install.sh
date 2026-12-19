@@ -46,6 +46,11 @@ unlink_ours() {  # unlink_ours <dest> <target>
   fi
 }
 
+# The hub types into the tmux session cclane uses; a CC_SESSION set here goes into its unit.
+case "${CC_SESSION:-}" in
+  *[!A-Za-z0-9_.-]*) echo "install.sh: CC_SESSION may use only letters, digits, _ . -" >&2; exit 1 ;;
+esac
+
 # The hub needs cclane and tailscale on its PATH, wherever they are installed.
 dir_of() { local p; p="$(command -v "$1" 2>/dev/null)" && dirname "$p"; }
 UNIT_PATH="$PREFIX"
@@ -62,7 +67,8 @@ After=network-online.target
 [Service]
 ExecStart=$REPO/bin/cclane-multiconnect hub
 Environment=PATH=$UNIT_PATH
-Restart=on-failure
+${CC_SESSION:+Environment=CC_SESSION=$CC_SESSION
+}Restart=on-failure
 RestartSec=3
 
 [Install]
@@ -111,7 +117,8 @@ if [ "$HUB" = 1 ]; then
   echo "Next, on this hub machine (nothing was started):"
   echo "  cclane-multiconnect setup-hub --url https://<this device>.<tailnet>.ts.net:8445"
   echo "  systemctl --user daemon-reload && systemctl --user enable --now $UNIT"
-  echo "  tailscale serve --bg --https=8445 unix:<the serve.sock path setup-hub prints>"
+  echo "  loginctl enable-linger \"\$USER\"   (keeps the hub running after logout and reboot)"
+  echo "  sudo tailscale serve --bg --https=8445 unix:<the serve.sock path setup-hub prints>"
 else
   echo
   echo "Next: cclane-multiconnect setup --hub https://<hub device>.<tailnet>.ts.net:8445"

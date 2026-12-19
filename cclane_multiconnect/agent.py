@@ -226,6 +226,7 @@ class Agent:
         try:
             self.typist.type_line(lane, line)
         except NotSafe as e:
+            self._set(mid, "claiming", token)  # nothing was typed: safe to retake if release fails
             self.transport.release(mid, token, hold_note(str(e), lane, self.machine_name))
             self._forget(mid)
             return

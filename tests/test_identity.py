@@ -279,8 +279,7 @@ def test_a_hub_url_off_the_tailnet_is_refused(make_machine):
     r = m.run("setup", "--hub", "http://hub.example.com")
     assert r.returncode == 1
     assert r.stderr == ("cclane-multiconnect: the hub URL must be "
-                        "https://<device>.<tailnet>.ts.net[:port] or https://<tailnet address>[:port] "
-                        "(got http://hub.example.com)\n")
+                        "https://<device>.<tailnet>.ts.net[:port] (got http://hub.example.com)\n")
 
 
 def test_renamed_device_keeps_its_messages_and_takes_the_new_name(net, lanes, tailnet):

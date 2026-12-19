@@ -37,7 +37,7 @@ def cmd_setup_hub(a, fc) -> str:
     config.save({**old, "role": "hub", "hub_url": url, "client_id": _client_id(old)})
     port = urllib.parse.urlsplit(url).port or 443
     return (f"hub set up for this device, {device.name}; sockets in {data}\n"
-            f"publish it once with: tailscale serve --bg --https={port} "
+            f"publish it once with: sudo tailscale serve --bg --https={port} "
             f"unix:{config.serve_socket()}\n"
             f"start it with: systemctl --user enable --now cclane-multiconnect-hub.service "
             f"(or in the foreground: {PROG} hub)")
@@ -149,10 +149,9 @@ def _when(ts) -> str:
 
 def machine_states(info: dict) -> list[tuple[str, str, bool]]:
     """(name, state, connected) for every device the hub knows; state is the text status shows."""
-    now, limit = time.time(), info["connected_seconds"]
     out = []
     for m in info["machines"]:
-        connected = m["last_seen"] is not None and now - m["last_seen"] <= limit
+        connected = m["connected"]
         if m["is_hub"]:
             state = "connected (hub)" if connected else "NOT CONNECTED (hub delivery loop is down)"
         else:
@@ -187,7 +186,8 @@ def cmd_status(a, fc) -> str:
 
 
 def cmd_doctor(a, fc) -> str:
-    """Each check on its own line; exit 1 after printing if any check failed."""
+    """Each check on its own line; exit 1 after printing if any check failed. Other machines
+    whose agent is off are shown as info, not failures."""
     lines: list[str] = ["ok    cclane found"]
 
     def ok(text: str) -> None:
@@ -195,6 +195,9 @@ def cmd_doctor(a, fc) -> str:
 
     def bad(text: str) -> None:
         lines.append("FAIL  " + text)
+
+    def info(text: str) -> None:
+        lines.append("info  " + text)
 
     cfg = config.load()
     if cfg.get("role") == "hub":
@@ -207,13 +210,15 @@ def cmd_doctor(a, fc) -> str:
     hub = _hub(cfg)
     try:
         me = hub.get("/v1/me")
-        info = hub.get("/v1/machines")
+        machines = hub.get("/v1/machines")
     except Fail as e:
         bad(str(e))
     else:
         ok(f"hub reachable; this device is {me['name']}")
-        for name, state, fine in machine_states(info):
-            (ok if fine else bad)(f"{name}: {state}")
+        # An agent that is off is normal (it runs by hand); only the hub's own loop must run.
+        hubs = {m["name"] for m in machines["machines"] if m["is_hub"]}
+        for name, state, fine in machine_states(machines):
+            (ok if fine else bad if name in hubs else info)(f"{name}: {state}")
     print("\n".join(lines))
     if any(x.startswith("FAIL") for x in lines):
         raise Fail("", 1)

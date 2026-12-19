@@ -9,10 +9,13 @@ from conftest import ROOT
 INSTALL = ROOT / "install.sh"
 
 
-def run(tmp_path, *args, path=None):
+def run(tmp_path, *args, path=None, session=None):
     env = {**os.environ, "HOME": str(tmp_path), "PREFIX": str(tmp_path / "bin"),
            "CLAUDE_SKILL_DIR": str(tmp_path / "skills"), "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
            "STAMP": "20261216-000000", "PATH": path or os.environ["PATH"]}
+    env.pop("CC_SESSION", None)
+    if session:
+        env["CC_SESSION"] = session
     return subprocess.run(["bash", str(INSTALL), *args], env=env, capture_output=True, text=True)
 
 
@@ -43,7 +46,9 @@ def test_installs_hub_twice_then_uninstalls(tmp_path, cclane_install):
         "  cclane-multiconnect setup-hub --url https://<this device>.<tailnet>.ts.net:8445",
         "  systemctl --user daemon-reload && systemctl --user enable --now "
         "cclane-multiconnect-hub.service",
-        "  tailscale serve --bg --https=8445 unix:<the serve.sock path setup-hub prints>"]
+        "  loginctl enable-linger \"$USER\"   (keeps the hub running after logout and reboot)",
+        "  sudo tailscale serve --bg --https=8445 unix:<the serve.sock path setup-hub prints>"]
+    assert not any(ln.startswith("Environment=CC_SESSION") for ln in unit.read_text().splitlines())
     assert not list(tmp_path.rglob("*.bak-*"))
 
     gone = run(tmp_path, "--uninstall", path=path)
@@ -53,3 +58,10 @@ def test_installs_hub_twice_then_uninstalls(tmp_path, cclane_install):
         f"  removed  {unit}"]
     assert not cmd.exists() and not unit.exists()
     assert not (tmp_path / "skills" / "cclane-multiconnect").is_symlink()
+
+
+def test_hub_unit_keeps_the_installing_shells_cclane_session(tmp_path, cclane_install):
+    r = run(tmp_path, "--hub", path=f"{cclane_install}:{os.environ['PATH']}", session="work")
+    assert r.returncode == 0, r.stderr
+    unit = tmp_path / "cfg" / "systemd" / "user" / "cclane-multiconnect-hub.service"
+    assert "Environment=CC_SESSION=work" in unit.read_text().splitlines()

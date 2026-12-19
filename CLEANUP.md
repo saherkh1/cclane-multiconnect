@@ -9,8 +9,8 @@ line once the item is gone.
 
 ## Worktrees and branches
 
-- `feat/plugin` (pushed, not merged) and `docs/readme` (pushed): keep or delete; the owner decides.
+- `feat/plugin` and `docs/readme` (both pushed; `feat/plugin` merged into `main`): can be deleted with `git push origin --delete feat/plugin docs/readme`; the owner decides.
 
 ## Abandoned code
 
-- The whole plugin, retired by the owner on 2026-12-18 because Claude Code's own cross-session messaging covers the need. Uninstalled from the office server; code kept on `feat/plugin`. Keep or delete the repo: the owner decides.
+- The plugin is not installed anywhere: uninstalled from the office server on 2026-12-18, when the owner found Claude Code's own cross-session messaging enough. The code stays in this repo, merged to `main` and public on the owner's word of 2026-12-19.

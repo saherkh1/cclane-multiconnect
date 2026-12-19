@@ -104,8 +104,13 @@ git clone https://github.com/saherkh1/cclane-multiconnect ~/git/cclane-multiconn
 cd ~/git/cclane-multiconnect && ./install.sh --hub
 cclane-multiconnect setup-hub --url https://hub.example.ts.net:8445
 systemctl --user daemon-reload && systemctl --user enable --now cclane-multiconnect-hub.service
-tailscale serve --bg --https=8445 unix:$HOME/.local/share/cclane-multiconnect/serve.sock
+loginctl enable-linger "$USER"     # keep the hub running after logout and reboot
+sudo tailscale serve --bg --https=8445 unix:$HOME/.local/share/cclane-multiconnect/serve.sock
 ```
+
+Publishing a unix socket with `tailscale serve` needs root. If your lanes run in a tmux session
+other than `cc`, run `./install.sh --hub` with the same `CC_SESSION` set, so the hub service
+uses it too.
 
 **On every other machine** (nothing to copy between machines):
 
@@ -162,8 +167,14 @@ Check any machine with `cclane-multiconnect doctor`.
   contact. A device that lost its name to another one is listed as `<name>~<id>`; `forget` it
   to drop it and cancel what still waits for it. Machines on a LAN behind a Tailscale subnet
   router arrive as that router's device.
+- **Only on a tailnet you trust in full.** Because every device of the tailnet is let in, any of
+  them (another person's laptop on a shared company tailnet, a tagged server, a compromised
+  device) can type a line into your idle lanes. The line says it is not your words or approval,
+  and the skill tells lanes to treat it as information only, but it still reaches Claude. Run the
+  hub only on a tailnet where every device is yours, or limit who may reach the hub's machine on
+  port 8445 with your Tailscale access rules.
 - **Never off the tailnet.** Other machines accept only a hub URL on the tailnet
-  (`https://<device>.<tailnet>.ts.net` or a tailnet address).
+  (`https://<device>.<tailnet>.ts.net`; a bare tailnet address cannot pass the TLS check).
 - **No secrets.** There are no keys or passwords. Messages are plain notes between your own lanes.
   Do not put passwords or tokens in them. The hub's database, log and sockets can be read only
   by their owner.

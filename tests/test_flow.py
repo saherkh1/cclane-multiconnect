@@ -141,13 +141,47 @@ def test_busy_lane_is_held_until_its_step_ends(net, lanes):
     _held(net, mid, "held: lane is busy; it gets the line when its current step ends")
 
 
+def _keys(lane: Path) -> str:
+    keys = Path(str(lane) + ".keys")
+    return keys.read_text() if keys.exists() else ""
+
+
 def test_owner_draft_in_the_prompt_is_left_alone(net, lanes):
     api = lanes.start(net.office.session, "api", mode="draft")
     net.start_hub()
     mid = msg_id(net.laptop.ok("send", "office-box/api", "--from", "client", input="hi\n"))
     _held(net, mid, "held: lane has unsent input in its prompt")
     assert typed(api) == []
+    assert _keys(api) == ""
     assert "❯ owner draft\n" in lanes.screen(net.office.session, "api")
+
+
+def test_owner_unsent_paste_is_never_typed_after_or_sent(net, lanes):
+    api = lanes.start(net.office.session, "api", mode="paste")
+    net.start_hub()
+    mid = msg_id(net.laptop.ok("send", "office-box/api", "--from", "client", input="hi\n"))
+    _held(net, mid, "held: lane has unsent input in its prompt")
+    assert typed(api) == []
+    assert _keys(api) == ""
+    assert "❯ [Pasted text #1 +40 lines]\n" in lanes.screen(net.office.session, "api")
+
+
+def test_dimmed_suggestion_counts_as_an_empty_prompt(net, lanes):
+    api = lanes.start(net.office.session, "api", mode="suggest")
+    net.start_hub()
+    mid = msg_id(net.laptop.ok("send", "office-box/api", "--from", "client", input="hi\n"))
+    wait_for(lambda: typed(api), timeout=20)
+    assert typed(api) == [expected_line(mid, "laptop-box/client", "hi",
+                                        net.office.data / "inbox")]
+
+
+def test_unverified_line_is_removed_until_the_prompt_is_empty(net, lanes):
+    api = lanes.start(net.office.session, "api", mode="garble")
+    net.start_hub()
+    mid = msg_id(net.laptop.ok("send", "office-box/api", "--from", "client", input="hi\n"))
+    _held(net, mid, "held: could not confirm the typed line; it was removed again")
+    assert typed(api) == []
+    assert "❯ \n" in lanes.screen(net.office.session, "api")
 
 
 def test_missing_lane_is_reported_and_message_waits(net, lanes):

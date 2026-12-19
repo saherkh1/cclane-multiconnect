@@ -114,6 +114,37 @@ def test_unsafe_lane_at_typing_time_releases_with_its_reason(world):
     assert typist.lines == [line(inbox)]
 
 
+def test_refused_lane_with_the_hub_gone_is_still_delivered_later(world):
+    store, typist, agent, inbox = world
+    typist.refuse = "working"
+    a = agent()
+
+    def hub_gone(*_):
+        raise Fail("cannot reach the hub at https://hub.example.ts.net:8445")
+
+    a.transport.release = hub_gone
+    with pytest.raises(Fail):
+        a.run_once(wait=0)
+    assert store.get(MID)["state"] == "typing"
+
+    typist.refuse = None
+    agent().run_once(wait=0)
+    assert typist.lines == [line(inbox)]
+    assert store.get(MID)["state"] == "delivered"
+
+
+def test_claim_whose_record_was_lost_ends_unconfirmed_not_stuck(world, tmp_path):
+    store, typist, agent, inbox = world
+    assert store.claim(MID, "nLaptop", "tok-of-a-wiped-journal") is True
+    agent().run_once(wait=0)
+    assert typist.lines == []
+    row = store.get(MID)
+    assert (row["state"], row["note"]) == (
+        "unconfirmed", "the receiving machine lost its claim on this message; it may have been"
+        " typed, so it is not typed again")
+    assert store.claim(MID, "nLaptop", "tok-again") is False
+
+
 def test_one_failing_message_does_not_block_the_next(world):
     store, typist, agent, inbox = world
     second = "m-000000000002"
@@ -141,7 +172,7 @@ def test_two_loops_of_one_device_never_both_type(world, tmp_path):
     first.run_once(wait=0)
     other.run_once(wait=0)
     assert typist.lines == []
-    assert store.get(MID)["state"] == "typing"
+    assert store.get(MID)["state"] == "unconfirmed"
 
 
 def test_no_device_can_take_the_hub_name(world):

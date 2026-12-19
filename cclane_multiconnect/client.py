@@ -4,7 +4,6 @@ HTTP errors come back as the error classes the hub raised (NotFound, Conflict...
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
 import socket
 import ssl
@@ -17,21 +16,16 @@ USER_AGENT = "cclane-multiconnect"
 _BY_STATUS = {status: cls for cls, status in HTTP_STATUS.items()}
 
 
-_TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
-URL_RULE = ("the hub URL must be https://<device>.<tailnet>.ts.net[:port] or https://<tailnet "
-            "address>[:port]")
+URL_RULE = "the hub URL must be https://<device>.<tailnet>.ts.net[:port]"
 
 
 def check_url(url: str) -> str:
-    """The hub URL, if it stays on the tailnet: https to a *.ts.net name or a tailnet address.
-    Plain http only to this machine (a local test proxy). Fail otherwise."""
+    """The hub URL, if it stays on the tailnet: https to a *.ts.net name (the only name tailscale
+    serve has a certificate for, so a tailnet address could never pass the TLS check). Plain
+    http only to this machine (a local test proxy). Fail otherwise."""
     parts = urllib.parse.urlsplit(url)
     host = (parts.hostname or "").lower()
-    try:
-        on_tailnet = any(ipaddress.ip_address(host) in net for net in _TAILNET_NETS)
-    except ValueError:
-        on_tailnet = host.endswith(".ts.net")
-    if parts.scheme == "https" and on_tailnet:
+    if parts.scheme == "https" and host.endswith(".ts.net"):
         return url.rstrip("/")
     if parts.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
         return url.rstrip("/")

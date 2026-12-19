@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import subprocess
 
-from cclane_multiconnect import message
+from cclane_multiconnect import cli, message
 from conftest import expected_line, msg_id, typed, wait_for
 
 
@@ -39,7 +39,7 @@ def test_setup_hub_reports_this_device(make_machine):
     m = make_machine("hubonly")
     out = m.ok("setup-hub", "--url", "https://hub.example.ts.net:8445")
     assert out == (f"hub set up for this device, office-box; sockets in {m.data}\n"
-                   f"publish it once with: tailscale serve --bg --https=8445 "
+                   f"publish it once with: sudo tailscale serve --bg --https=8445 "
                    f"unix:{m.data / 'serve.sock'}\n"
                    "start it with: systemctl --user enable --now cclane-multiconnect-hub.service "
                    "(or in the foreground: cclane-multiconnect hub)\n")
@@ -70,6 +70,16 @@ def test_empty_body_is_refused(net):
     r = net.laptop.run("send", "office-box/api", "--from", "client", input="  \n")
     assert r.returncode == 1
     assert r.stderr == "cclane-multiconnect: message is empty\n"
+
+
+def test_hub_url_must_be_a_ts_net_name(make_machine):
+    m = make_machine("ipuser")
+    for url in ("https://100.64.0.1:8445", "https://[fd7a:115c:a1e0::1]:8445",
+                "https://hub.example.com:8445", "http://hub.example.ts.net:8445"):
+        r = m.run("setup", "--hub", url)
+        assert r.returncode == 1
+        assert r.stderr == ("cclane-multiconnect: the hub URL must be "
+                            f"https://<device>.<tailnet>.ts.net[:port] (got {url})\n")
 
 
 def test_bad_address_is_refused(net):
@@ -156,16 +166,34 @@ def test_ack_with_a_bad_id_is_refused(net):
     assert r.stderr == "cclane-multiconnect: bad message id '../../etc'\n"
 
 
-def test_doctor_reports_each_check(net):
+def test_doctor_reports_each_check_and_an_agent_that_is_off_is_not_a_failure(net):
     net.start_hub()
     r = net.laptop.run("doctor")
-    assert r.returncode == 1
+    assert r.returncode == 0
     assert r.stdout.splitlines() == [
         "ok    cclane found",
         f"ok    config: hub at {net.url}",
         "ok    hub reachable; this device is laptop-box",
-        "FAIL  laptop-box: NOT CONNECTED (agent off; messages wait until it connects)",
+        "info  laptop-box: NOT CONNECTED (agent off; messages wait until it connects)",
         "ok    office-box: connected (hub)"]
+
+
+def test_doctor_fails_when_the_hub_delivery_loop_is_down(net):
+    net.office.set_config(connected_seconds=0)  # the hub never counts its own loop as connected
+    net.start_hub()
+    r = net.laptop.run("doctor")
+    assert r.returncode == 1
+    assert r.stdout.splitlines()[-1] == (
+        "FAIL  office-box: NOT CONNECTED (hub delivery loop is down)")
+
+
+def test_connected_comes_from_the_hub_clock_not_this_machine():
+    info = {"machines": [
+        {"name": "office-box", "is_hub": 1, "last_seen": 1.0, "connected": True},
+        {"name": "laptop-box", "is_hub": 0, "last_seen": 9e12, "connected": False}]}
+    assert cli.machine_states(info) == [
+        ("office-box", "connected (hub)", True),
+        ("laptop-box", "NOT CONNECTED (agent off; messages wait until it connects)", False)]
 
 
 def test_doctor_passes_when_everything_runs(net):

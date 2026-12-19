@@ -7,10 +7,11 @@ tailscaled names now holds the name. Messages refer to devices by id (`from_devi
 
 A message moves queued -> typing -> delivered | unconfirmed -> read, or to cancelled.
   typing       the receiving device claimed it with a claim token and is typing the line; only
-               that token may finish (or retake) the claim, so two delivery loops on one device
-               can never both type it
-  unconfirmed  the receiver stopped in the middle of typing and cannot tell whether the line went
-               in; it is never typed again, so a message is never delivered twice
+               that token may finish (or retake) the claim; a claim under another token ends
+               the message unconfirmed, so two delivery loops on one device never both type it
+  unconfirmed  the receiver stopped in the middle of typing, or lost its claim, and cannot tell
+               whether the line went in; it is never typed again, so a message is never
+               delivered twice
   cancelled    its sender or receiver was forgotten before it was delivered
 """
 from __future__ import annotations
@@ -50,6 +51,8 @@ create index if not exists messages_to on messages (to_device, state);
 """
 
 DELIVERED = ("delivered", "unconfirmed")
+LOST_CLAIM = ("the receiving machine lost its claim on this message; it may have been typed, so it"
+              " is not typed again")
 _PUBLIC = ("id", "from_lane", "to_lane", "subject", "state", "sent_at", "delivered_at",
            "read_at", "note")
 
@@ -225,11 +228,18 @@ class Store:
 
     def claim(self, mid: str, device_id: str, token: str) -> bool:
         """queued -> typing under the caller's claim token. A message already typing under the
-        same token is that caller's own unfinished claim and is claimed again. False otherwise."""
+        same token is that caller's own unfinished claim and is claimed again. A device runs one
+        delivery loop, so a claim under another token was lost by that device (its journal was
+        wiped): it may have been typed, so it ends unconfirmed. False unless claimed."""
         with self.lock:
             row = self._own(mid, device_id)
             if row["state"] == "typing":
-                return row["claim_token"] == token
+                if row["claim_token"] == token:
+                    return True
+                self.db.execute("update messages set state='unconfirmed', delivered_at=?, note=?"
+                                " where id=?", (time.time(), LOST_CLAIM, mid))
+                self._log("unconfirmed", row)
+                return False
             if row["state"] != "queued":
                 return False
             self.db.execute("update messages set state='typing', claim_token=?, note=''"

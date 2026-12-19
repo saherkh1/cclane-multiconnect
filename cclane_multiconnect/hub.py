@@ -22,6 +22,7 @@ import socket
 import socketserver
 import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -123,8 +124,11 @@ class Handler(BaseHTTPRequestHandler):
         if (method, path) == ("GET", "/v1/me"):
             return 200, {"name": device.name, "via": via}
         if (method, path) == ("GET", "/v1/machines"):
-            return 200, {"machines": s.devices(),
-                         "connected_seconds": self.cfg["connected_seconds"]}
+            # "connected" is judged here, on the hub's clock: callers' clocks may be off
+            now, limit = time.time(), self.cfg["connected_seconds"]
+            return 200, {"machines": [
+                {**m, "connected": m["last_seen"] is not None and now - m["last_seen"] <= limit}
+                for m in s.devices()]}
         if (method, path) == ("GET", "/v1/inbox"):
             since = query.get("since", [None])[0]
             try:
