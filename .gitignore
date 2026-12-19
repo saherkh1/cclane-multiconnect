@@ -1,9 +1,7 @@
 # internal lane brief: never committed
 BRIEF.md
 
-# real values (hostnames, logins, tokens) live only in local config
-config.local.json
-*.local.json
+# never commit local secrets or environment files
 .env
 
 .venv/

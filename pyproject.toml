@@ -1,0 +1,22 @@
+[project]
+name = "cclane-multiconnect"
+version = "0.1.0"
+description = "Let cclane lanes on different machines message each other over a tailnet."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+dependencies = []
+
+[dependency-groups]
+# cclane is needed only to run the tests here: they build a fake cclane install around its fleet_core.
+dev = ["pytest>=8", "cclane"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+cclane = { git = "https://github.com/saherkh1/cclane", rev = "ff32e75fe2914231092036cbbb9874ed28d54e4b" }
