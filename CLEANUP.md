@@ -9,7 +9,7 @@ line once the item is gone.
 
 ## Worktrees and branches
 
-- `feat/plugin` and `docs/readme` (both pushed; `feat/plugin` merged into `main`): can be deleted with `git push origin --delete feat/plugin docs/readme`; the owner decides.
+- None.
 
 ## Abandoned code
 
